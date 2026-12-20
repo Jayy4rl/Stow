@@ -173,4 +173,8 @@ pub enum Error {
     WhitelistFull = 157,
     /// The address is already present in the withdrawal-address whitelist.
     WhitelistEntryExists = 158,
+
+    // --- Balance snapshot (#703) ---
+    /// No balance snapshot has been taken for this owner yet.
+    SnapshotNotFound = 161,
 }
