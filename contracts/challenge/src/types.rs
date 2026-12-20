@@ -1,6 +1,6 @@
 //! Types, error codes and storage keys for the challenge contract.
 
-use soroban_sdk::{contracterror, contracttype, Address, Vec};
+use soroban_sdk::{contracterror, contracttype, Address, String, Vec};
 
 /// Contract error codes.
 ///
@@ -46,6 +46,20 @@ pub enum Error {
     EntryFeeNotConfigured = 17,
     /// A leaderboard score is negative.
     InvalidScore = 18,
+    /// A badge name is empty or exceeds its maximum length.
+    InvalidBadge = 19,
+    /// The participant already has this active badge.
+    BadgeAlreadyAwarded = 20,
+    /// The requested badge does not exist.
+    BadgeNotFound = 21,
+    /// The requested badge has already been revoked.
+    BadgeAlreadyRevoked = 22,
+    /// The participant has reached the maximum number of distinct badges.
+    BadgeLimitReached = 23,
+    /// Challenge actions are disabled while the challenge is paused.
+    ChallengePaused = 24,
+    /// The requested pause or resume transition is not valid.
+    InvalidPauseState = 25,
 }
 
 /// How a participant's success is measured. The unit of
@@ -211,6 +225,35 @@ pub struct LeaderboardEntry {
     pub updated_at: u64,
 }
 
+/// Persistent state for a participant badge.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct BadgeState {
+    pub challenge_id: u64,
+    pub participant: Address,
+    pub name: String,
+    pub awarded_by: Address,
+    pub awarded_at: u64,
+    pub revoked: bool,
+    /// Zero while active; set to the revocation timestamp otherwise.
+    pub revoked_at: u64,
+}
+
+/// Persistent pause bookkeeping for a challenge.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PauseState {
+    pub challenge_id: u64,
+    pub paused: bool,
+    /// Ledger timestamp at which the current pause began; zero while active.
+    pub paused_at: u64,
+    /// Total seconds spent paused, used to preserve active challenge time.
+    pub total_paused: u64,
+    pub pause_count: u32,
+    /// Ledger timestamp of the most recent resume; zero before the first.
+    pub last_resumed_at: u64,
+}
+
 /// Storage keys.
 #[contracttype]
 #[derive(Clone)]
@@ -229,4 +272,10 @@ pub enum DataKey {
     EntryFee(u64),
     /// [`LeaderboardEntry`] by challenge id and participant (persistent).
     Score(u64, Address),
+    /// [`BadgeState`] by challenge id, participant, and badge name.
+    Badge(u64, Address, String),
+    /// Distinct badge names by challenge id and participant.
+    ParticipantBadges(u64, Address),
+    /// [`PauseState`] by challenge id.
+    Pause(u64),
 }

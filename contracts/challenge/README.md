@@ -9,12 +9,16 @@ the penalties taken from unsuccessful participants' stakes.
 ## Layout
 
 - `src/lib.rs` — the `ChallengeContract` entrypoints and payout logic
+- `src/badges.rs` — creator-managed participant badge awards and revocations
 - `src/entry_fee.rs` — additional entry-fee configuration and collection
 - `src/leaderboard.rs` — creator-managed participant scores and sorted leaderboard queries
+- `src/pause.rs` — creator-controlled pause state and deadline adjustments
 - `src/reward_split.rs` — reward pool split configuration and distribution
-- `src/types.rs` — challenge, entry-fee, leaderboard and reward-split types, errors and storage keys
+- `src/types.rs` — challenge, badge, entry-fee, leaderboard, pause and reward-split types, errors and storage keys
 - `src/test/challenge_test.rs` — contract tests
+- `src/test/badges_test.rs` — badge contract tests
 - `src/test/leaderboard_test.rs` — leaderboard contract tests
+- `src/test/pause_test.rs` — pause and resume contract tests
 - `src/test/reward_split_test.rs` — reward pool split tests
 
 ## Build & test
@@ -43,6 +47,11 @@ cargo build --target wasm32-unknown-unknown --release
 | `get_entry_fee(challenge_id) -> Option<EntryFeeState>` | Read configured, accrued and collected fee state. |
 | `update_score(creator, challenge_id, participant, score)` | Creator auth. Sets a nonnegative participant score while the challenge is open. |
 | `get_leaderboard(challenge_id) -> Result<Vec<LeaderboardEntry>, Error>` | Read scores descending; ties keep join order. Emits `LeaderboardQueried`. |
+| `award_badge(creator, challenge_id, participant, name) -> Result<BadgeState, Error>` | Creator auth. Award a named badge to a joined participant; names are limited to 32 bytes and each participant may have up to 20 distinct badges. |
+| `revoke_badge(creator, challenge_id, participant, name) -> Result<BadgeState, Error>` | Creator auth. Revoke an active badge. Revoked badges may be re-awarded. |
+| `pause_challenge(creator, challenge_id) -> Result<PauseState, Error>` | Creator auth. Pauses joins, deposits, settlement and reward distribution. |
+| `resume_challenge(creator, challenge_id) -> Result<PauseState, Error>` | Creator auth. Resumes and extends the deadline by the paused duration. |
+| `get_pause_state(challenge_id) -> Result<PauseState, Error>` | Read current pause state and cumulative pause duration. |
 | `deposit(participant, challenge_id, amount)` | Participant auth. Before the deadline only.              |
 | `settle(challenge_id, participant) -> i128` | Anyone, after the deadline. Pays the participant.        |
 | `configure_split(creator, challenge_id, recipients, shares_bps)` | Creator auth. Earmarks the prize pool for the recipients; shares are bps summing to 10 000. Emits `SplitConfigured`. |
@@ -60,6 +69,9 @@ cargo build --target wasm32-unknown-unknown --release
   their stake back, no penalty.
 - With a configured reward split, winners settle without a prize share; the
   pool is instead paid to the split's recipients by `distribute_rewards`.
+- Pauses suspend joins, deposits, settlement and reward distribution. Resuming
+  shifts the deadline by the pause duration; consistency periods exclude paused
+  time.
 
 ## Events
 
@@ -74,11 +86,15 @@ All challenge lifecycle topics are `("challenge", <name>)`.
 | `settled`  | `(id, participant, won, payout)`                             |
 | `closed`   | `(id, prize_pool)` — after the last participant settles      |
 
-Entry-fee, leaderboard and reward-split events use their own topic symbols,
+Badge, entry-fee, leaderboard, pause and reward-split events use their own topic symbols,
 each paired with the challenge id for filtering:
 
 | Topic | Topics | Data |
 |-------|--------|------|
+| `BadgeAwarded` | `(BadgeAwarded, id)` | `(id, creator, participant, name, timestamp)` |
+| `BadgeRevoked` | `(BadgeRevoked, id)` | `(id, creator, participant, name, timestamp)` |
+| `ChallengePaused` | `(ChallengePaused, id)` | `(id, creator, timestamp)` |
+| `ChallengeResumed` | `(ChallengeResumed, id)` | `(id, creator, duration, new_deadline, total_paused, timestamp)` |
 | `EntryFeeSet` | `(EntryFeeSet, id)` | `(id, creator, amount, timestamp)` |
 | `EntryFeeCollected` | `(EntryFeeCollected, id)` | `(id, creator, amount, total_collected, timestamp)` |
 | `ScoreUpdated` | `(ScoreUpdated, id)` | `(id, creator, participant, previous_score, score, timestamp)` |
