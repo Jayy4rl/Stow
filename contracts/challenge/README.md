@@ -38,9 +38,14 @@ cargo build --target wasm32-unknown-unknown --release
 | Entrypoint                                   | Notes                                                    |
 |----------------------------------------------|----------------------------------------------------------|
 | `create_challenge(creator, config) -> u64`   | Creator auth. The creator does not join automatically.   |
-| `join(participant, challenge_id)`            | Participant auth. Transfers `entry_fee` in.              |
+| `set_entry_fee(creator, challenge_id, amount)` | Creator auth. Sets an additional per-participant fee before anyone joins; zero disables it. |
+| `join(participant, challenge_id)`            | Participant auth. Transfers the stake and configured entry fee in. |
+| `collect_entry_fee(creator, challenge_id) -> i128` | Creator auth. Transfers accrued entry fees to the creator. |
+| `get_entry_fee(challenge_id) -> Option<EntryFeeState>` | Read configured, accrued and collected fee state. |
+| `update_score(creator, challenge_id, participant, score)` | Creator auth. Sets a nonnegative participant score while the challenge is open. |
+| `get_leaderboard(challenge_id) -> Result<Vec<LeaderboardEntry>, Error>` | Read scores descending; ties keep join order. Emits `LeaderboardQueried`. |
 | `deposit(participant, challenge_id, amount)` | Participant auth. Before the deadline only.              |
-| `settle(challenge_id, participant) -> i128`  | Anyone, after the deadline. Pays the participant.        |
+| `settle(challenge_id, participant) -> i128` | Anyone, after the deadline. Pays the participant.        |
 | `configure_split(creator, challenge_id, recipients, shares_bps)` | Creator auth. Earmarks the prize pool for the recipients; shares are bps summing to 10 000. Emits `SplitConfigured`. |
 | `distribute_rewards(caller, challenge_id) -> i128` | Anyone, after the deadline. Pays the remaining pool to the split's recipients; the last one also gets the rounding remainder. Emits `RewardsDistributed`. |
 | `get_reward_split(challenge_id) -> Option<RewardSplit>` | Read. |
@@ -76,8 +81,15 @@ All challenge lifecycle topics are `("challenge", <name>)`.
 | `settled`  | `(id, participant, won, payout)`                             |
 | `closed`   | `(id, prize_pool)` — after the last participant settles      |
 
-Reward-split events use their own topic symbols, each paired with the
-challenge id for filtering:
+Entry-fee, leaderboard and reward-split events use their own topic symbols,
+each paired with the challenge id for filtering:
+
+| Topic | Topics | Data |
+|-------|--------|------|
+| `EntryFeeSet` | `(EntryFeeSet, id)` | `(id, creator, amount, timestamp)` |
+| `EntryFeeCollected` | `(EntryFeeCollected, id)` | `(id, creator, amount, total_collected, timestamp)` |
+| `ScoreUpdated` | `(ScoreUpdated, id)` | `(id, creator, participant, previous_score, score, timestamp)` |
+| `LeaderboardQueried` | `(LeaderboardQueried, id)` | `(id, entry_count, timestamp)` |
 
 | Topic                | Topics                          | Data                                                    |
 |----------------------|---------------------------------|---------------------------------------------------------|

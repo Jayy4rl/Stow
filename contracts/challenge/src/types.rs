@@ -9,7 +9,7 @@ use soroban_sdk::{contracterror, contracttype, Address, Vec};
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum Error {
-    /// An amount was zero or negative.
+    /// An amount is invalid for the operation.
     InvalidAmount = 1,
     /// A challenge parameter is out of range (see [`ChallengeConfig`]).
     InvalidParameters = 2,
