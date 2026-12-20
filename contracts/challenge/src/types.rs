@@ -31,6 +31,16 @@ pub enum Error {
     AlreadySettled = 10,
     /// An arithmetic operation overflowed.
     Overflow = 11,
+    /// The caller is not allowed to perform this operation.
+    Unauthorized = 12,
+    /// No invitation exists for this challenge and invitee.
+    InviteNotFound = 13,
+    /// An invitation already exists, or a pending invitee tried to join directly.
+    AlreadyInvited = 14,
+    /// An invitation cannot be sent to the inviter.
+    InvalidInvite = 15,
+    /// The invitation was already accepted.
+    InviteAlreadyAccepted = 16,
 }
 
 /// How a participant's success is measured. The unit of
@@ -142,6 +152,28 @@ pub struct Participant {
     pub payout: i128,
 }
 
+/// Lifecycle state of a challenge invitation.
+#[contracttype]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum InviteStatus {
+    Pending,
+    Accepted,
+}
+
+/// An invitation to join a challenge.
+///
+/// Stored under [`DataKey::Invite`] in persistent storage.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Invite {
+    pub challenge_id: u64,
+    pub inviter: Address,
+    pub invitee: Address,
+    pub status: InviteStatus,
+    pub sent_at: u64,
+    pub accepted_at: Option<u64>,
+}
+
 /// Storage keys.
 #[contracttype]
 #[derive(Clone)]
@@ -154,4 +186,8 @@ pub enum DataKey {
     Participants(u64),
     /// [`Participant`] by challenge id and address (persistent).
     Participant(u64, Address),
+    /// [`Invite`] by challenge id and invitee (persistent).
+    Invite(u64, Address),
+    /// Number of pending invitations reserving participant slots (persistent).
+    PendingInvites(u64),
 }

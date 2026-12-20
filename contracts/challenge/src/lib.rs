@@ -28,16 +28,22 @@
 //! If nobody succeeds, or fewer than `min_participants` joined, no penalty is
 //! taken and everyone gets their stake and savings back.
 
+mod invites;
 mod types;
 
 #[cfg(test)]
 #[path = "test/challenge_test.rs"]
 mod challenge_test;
 
+#[cfg(test)]
+#[path = "test/invites_test.rs"]
+mod invites_test;
+
 use soroban_sdk::{contract, contractimpl, symbol_short, token, Address, Env, Vec};
 
 pub use crate::types::{
-    Challenge, ChallengeConfig, ChallengeKind, ChallengeStatus, DataKey, Error, Participant,
+    Challenge, ChallengeConfig, ChallengeKind, ChallengeStatus, DataKey, Error, Invite,
+    InviteStatus, Participant,
 };
 
 /// Most participants a single challenge can hold. Settlement walks the
@@ -150,55 +156,44 @@ impl ChallengeContract {
     /// - [`Error::ChallengeFull`]  if `max_participants` is reached.
     pub fn join(env: Env, participant: Address, challenge_id: u64) -> Result<(), Error> {
         participant.require_auth();
-        extend_instance_ttl(&env);
+        join_challenge(&env, participant, challenge_id, false)
+    }
 
-        let mut challenge = load_challenge(&env, challenge_id)?;
-        let now = env.ledger().timestamp();
-        if challenge.status != ChallengeStatus::Open || now >= challenge.config.deadline {
-            return Err(Error::ChallengeEnded);
-        }
-        if load_participant(&env, challenge_id, participant.clone()).is_some() {
-            return Err(Error::AlreadyJoined);
-        }
-        if challenge.participant_count >= challenge.config.max_participants {
-            return Err(Error::ChallengeFull);
-        }
+    /// Invite an address to join a challenge. Only the challenge creator can
+    /// send invitations. Pending invitations reserve available participant
+    /// slots until accepted.
+    ///
+    /// Returns the newly stored invitation in the `Pending` state.
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`]       if the challenge does not exist.
+    /// - [`Error::Unauthorized`]   if `inviter` is not the challenge creator.
+    /// - [`Error::ChallengeEnded`] if joins and invitations are closed.
+    /// - [`Error::InvalidInvite`]  if the creator invites themselves.
+    /// - [`Error::AlreadyJoined`]  if `invitee` already joined.
+    /// - [`Error::AlreadyInvited`] if an invitation already exists.
+    /// - [`Error::ChallengeFull`]  if all participant slots are filled or reserved.
+    pub fn send_invite(
+        env: Env,
+        inviter: Address,
+        challenge_id: u64,
+        invitee: Address,
+    ) -> Result<Invite, Error> {
+        invites::send_invite(&env, inviter, challenge_id, invitee)
+    }
 
-        let stake = challenge.config.entry_fee;
-        token::Client::new(&env, &challenge.config.token).transfer(
-            &participant,
-            &env.current_contract_address(),
-            &stake,
-        );
-
-        save_participant(
-            &env,
-            challenge_id,
-            &Participant {
-                address: participant.clone(),
-                stake,
-                saved: 0,
-                deposits: 0,
-                first_deposit: 0,
-                active_periods: 0,
-                last_period: 0,
-                joined_at: now,
-                settled: false,
-                payout: 0,
-            },
-        );
-        let mut list = load_participants(&env, challenge_id)?;
-        list.push_back(participant.clone());
-        save_participants(&env, challenge_id, &list);
-
-        challenge.participant_count += 1;
-        save_challenge(&env, &challenge);
-
-        env.events().publish(
-            (symbol_short!("challenge"), symbol_short!("joined")),
-            (challenge_id, participant, stake),
-        );
-        Ok(())
+    /// Accept an invitation and join the challenge by paying its entry fee.
+    ///
+    /// Returns the invitation in the `Accepted` state.
+    ///
+    /// # Errors
+    /// - [`Error::InviteNotFound`]         if no invitation exists for `invitee`.
+    /// - [`Error::InviteAlreadyAccepted`]  if this invitation was already accepted.
+    /// - [`Error::ChallengeEnded`]         if joins are closed.
+    /// - [`Error::AlreadyJoined`]          if `invitee` already joined.
+    /// - [`Error::ChallengeFull`]          if no participant slot is available.
+    pub fn accept_invite(env: Env, invitee: Address, challenge_id: u64) -> Result<Invite, Error> {
+        invites::accept_invite(&env, invitee, challenge_id)
     }
 
     /// Save `amount` toward the participant's goal.
@@ -237,8 +232,7 @@ impl ChallengeContract {
         if p.deposits == 0 {
             p.first_deposit = amount;
         }
-        if challenge.config.period > 0 {
-            let period = (now - challenge.start) / challenge.config.period;
+        if let Some(period) = (now - challenge.start).checked_div(challenge.config.period) {
             if p.deposits == 0 || period != p.last_period {
                 p.active_periods = p.active_periods.checked_add(1).ok_or(Error::Overflow)?;
                 p.last_period = period;
@@ -362,6 +356,83 @@ impl ChallengeContract {
 }
 
 // ── Internal helpers ───────────────────────────────────────────────────────
+
+/// Join a challenge, optionally consuming a previously reserved invitation
+/// slot.
+pub(crate) fn join_challenge(
+    env: &Env,
+    participant: Address,
+    challenge_id: u64,
+    consumes_invite: bool,
+) -> Result<(), Error> {
+    extend_instance_ttl(env);
+
+    let mut challenge = load_challenge(env, challenge_id)?;
+    let now = env.ledger().timestamp();
+    if challenge.status != ChallengeStatus::Open || now >= challenge.config.deadline {
+        return Err(Error::ChallengeEnded);
+    }
+    if load_participant(env, challenge_id, participant.clone()).is_some() {
+        return Err(Error::AlreadyJoined);
+    }
+    if !consumes_invite && invites::has_pending_invite(env, challenge_id, participant.clone()) {
+        return Err(Error::AlreadyInvited);
+    }
+
+    let pending = invites::pending_invite_count(env, challenge_id);
+    if consumes_invite {
+        if pending == 0 {
+            return Err(Error::InvalidParameters);
+        }
+        invites::save_pending_invite_count(env, challenge_id, pending - 1);
+    } else if challenge
+        .participant_count
+        .checked_add(pending)
+        .ok_or(Error::Overflow)?
+        >= challenge.config.max_participants
+    {
+        return Err(Error::ChallengeFull);
+    }
+    if challenge.participant_count >= challenge.config.max_participants {
+        return Err(Error::ChallengeFull);
+    }
+
+    let stake = challenge.config.entry_fee;
+    token::Client::new(env, &challenge.config.token).transfer(
+        &participant,
+        &env.current_contract_address(),
+        &stake,
+    );
+
+    save_participant(
+        env,
+        challenge_id,
+        &Participant {
+            address: participant.clone(),
+            stake,
+            saved: 0,
+            deposits: 0,
+            first_deposit: 0,
+            active_periods: 0,
+            last_period: 0,
+            joined_at: now,
+            settled: false,
+            payout: 0,
+        },
+    );
+    let mut list = load_participants(env, challenge_id)?;
+    list.push_back(participant.clone());
+    save_participants(env, challenge_id, &list);
+
+    challenge.participant_count += 1;
+    save_challenge(env, &challenge);
+
+    env.events().publish(
+        (symbol_short!("challenge"), symbol_short!("joined")),
+        (challenge_id, participant, stake),
+    );
+    Ok(())
+}
 
 /// Whether `p` meets the goal for the challenge's kind.
 fn is_successful(config: &ChallengeConfig, p: &Participant) -> Result<bool, Error> {
