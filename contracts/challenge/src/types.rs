@@ -31,6 +31,12 @@ pub enum Error {
     AlreadySettled = 10,
     /// An arithmetic operation overflowed.
     Overflow = 11,
+    /// The challenge cannot be archived (not in Closed state or not authorized).
+    CannotArchive = 12,
+    /// The challenge is already archived.
+    AlreadyArchived = 13,
+    /// The challenge cannot be restored (not in Archived state or not authorized).
+    CannotRestore = 14,
 }
 
 /// How a participant's success is measured. The unit of
@@ -61,6 +67,8 @@ pub enum ChallengeStatus {
     Settling,
     /// Every participant has been settled; no funds remain.
     Closed,
+    /// Challenge has been archived by the creator; can be restored.
+    Archived,
 }
 
 /// Parameters for [`crate::ChallengeContract::create_challenge`].
@@ -154,4 +162,6 @@ pub enum DataKey {
     Participants(u64),
     /// [`Participant`] by challenge id and address (persistent).
     Participant(u64, Address),
+    /// Archived [`Challenge`] by id (persistent).
+    ArchivedChallenge(u64),
 }

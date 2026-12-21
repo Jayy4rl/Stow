@@ -28,11 +28,16 @@
 //! If nobody succeeds, or fewer than `min_participants` joined, no penalty is
 //! taken and everyone gets their stake and savings back.
 
+mod archive;
 mod types;
 
 #[cfg(test)]
 #[path = "test/challenge_test.rs"]
 mod challenge_test;
+
+#[cfg(test)]
+#[path = "test/archive_test.rs"]
+mod archive_test;
 
 use soroban_sdk::{contract, contractimpl, symbol_short, token, Address, Env, Vec};
 
@@ -359,6 +364,37 @@ impl ChallengeContract {
         let p = load_participant(&env, challenge_id, participant).ok_or(Error::NotAParticipant)?;
         is_successful(&challenge.config, &p)
     }
+
+    /// Archive a closed challenge. Only the creator can archive.
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`] if the challenge does not exist.
+    /// - [`Error::CannotArchive`] if the challenge is not Closed or caller is not the creator.
+    /// - [`Error::AlreadyArchived`] if the challenge is already archived.
+    pub fn archive_challenge(env: Env, challenge_id: u64, caller: Address) -> Result<(), Error> {
+        archive::archive_challenge_internal(&env, challenge_id, &caller)?;
+
+        env.events().publish(
+            (symbol_short!("challenge"), symbol_short!("archived")),
+            (challenge_id, caller),
+        );
+        Ok(())
+    }
+
+    /// Restore an archived challenge. Only the creator can restore.
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`] if the challenge does not exist.
+    /// - [`Error::CannotRestore`] if the challenge is not Archived or caller is not the creator.
+    pub fn restore_challenge(env: Env, challenge_id: u64, caller: Address) -> Result<(), Error> {
+        archive::restore_challenge_internal(&env, challenge_id, &caller)?;
+
+        env.events().publish(
+            (symbol_short!("challenge"), symbol_short!("restored")),
+            (challenge_id, caller),
+        );
+        Ok(())
+    }
 }
 
 // ── Internal helpers ───────────────────────────────────────────────────────
@@ -374,9 +410,7 @@ fn is_successful(config: &ChallengeConfig, p: &Participant) -> Result<bool, Erro
             }
             // (saved - first) / first >= target / 10_000, cross-multiplied.
             let growth = p.saved - p.first_deposit;
-            let lhs = growth
-                .checked_mul(BPS_DENOMINATOR)
-                .ok_or(Error::Overflow)?;
+            let lhs = growth.checked_mul(BPS_DENOMINATOR).ok_or(Error::Overflow)?;
             let rhs = config
                 .target
                 .checked_mul(p.first_deposit)
@@ -427,16 +461,18 @@ fn finalize(env: &Env, challenge: &mut Challenge) -> Result<(), Error> {
     Ok(())
 }
 
-fn extend_instance_ttl(env: &Env) {
+pub(crate) fn extend_instance_ttl(env: &Env) {
     env.storage()
         .instance()
         .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
 }
 
-fn bump(env: &Env, key: &DataKey) {
-    env.storage()
-        .persistent()
-        .extend_ttl(key, PERSISTENT_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT);
+pub(crate) fn bump(env: &Env, key: &DataKey) {
+    env.storage().persistent().extend_ttl(
+        key,
+        PERSISTENT_LIFETIME_THRESHOLD,
+        PERSISTENT_BUMP_AMOUNT,
+    );
 }
 
 fn load_participant(env: &Env, challenge_id: u64, address: Address) -> Option<Participant> {
@@ -471,7 +507,7 @@ fn save_participants(env: &Env, challenge_id: u64, list: &Vec<Address>) {
     bump(env, &key);
 }
 
-fn load_challenge(env: &Env, challenge_id: u64) -> Result<Challenge, Error> {
+pub(crate) fn load_challenge(env: &Env, challenge_id: u64) -> Result<Challenge, Error> {
     let key = DataKey::Challenge(challenge_id);
     let challenge = env
         .storage()
@@ -482,7 +518,7 @@ fn load_challenge(env: &Env, challenge_id: u64) -> Result<Challenge, Error> {
     Ok(challenge)
 }
 
-fn save_challenge(env: &Env, challenge: &Challenge) {
+pub(crate) fn save_challenge(env: &Env, challenge: &Challenge) {
     let key = DataKey::Challenge(challenge.id);
     env.storage().persistent().set(&key, challenge);
     bump(env, &key);
