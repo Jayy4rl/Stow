@@ -32,6 +32,12 @@ pub enum Error {
     Paused = 15,
     /// The proposed admin is invalid (it is already the current admin).
     InvalidAdmin = 16,
+    /// The risk tier is outside `1..=risk_tier::MAX_RISK_TIER`.
+    InvalidRiskTier = 17,
+    /// `pause_adapter` was called while the adapter is already paused.
+    AdapterAlreadyPaused = 18,
+    /// `unpause_adapter` was called while the adapter is not paused.
+    AdapterNotPaused = 19,
 
     // --- strategy ---
     /// The referenced strategy is not registered.
@@ -45,14 +51,26 @@ pub enum Error {
     StrategyAlreadyActive = 23,
     /// The per-strategy deposit cap would be exceeded.
     StrategyCapExceeded = 24,
-    /// The provided risk tier is outside `1..=MAX_RISK_TIER`.
-    InvalidRiskTier = 25,
+    /// The strategy address is already whitelisted.
+    StrategyAlreadyWhitelisted = 25,
+    /// The strategy address is not whitelisted.
+    StrategyNotWhitelisted = 26,
+    /// The whitelist already holds
+    /// `strategy_whitelist::MAX_WHITELISTED_STRATEGIES` entries.
+    WhitelistFull = 27,
+    /// The strategy address is invalid (e.g. the adapter itself).
+    InvalidStrategy = 28,
 
     // --- withdrawal queue ---
     /// The withdrawal cooldown period has not yet elapsed.
     CooldownNotElapsed = 30,
     /// The withdrawal request has already been claimed or cancelled.
     WithdrawAlreadyResolved = 31,
+    /// The withdrawal queue already holds
+    /// `withdraw_queue::MAX_QUEUE_LENGTH` unprocessed entries.
+    WithdrawQueueFull = 32,
+    /// There are no queued withdrawals to process.
+    WithdrawQueueEmpty = 33,
 
     // --- fees ---
     /// The provided fee (basis points) exceeds the allowed maximum.
@@ -88,16 +106,33 @@ pub enum Error {
     /// (`MAX_BATCH_SIZE`).
     BatchTooLarge = 62,
 
-    // --- allocation ---
-    /// The allocation is empty, too long, references a deregistered or
-    /// duplicate strategy, or contains a zero weight.
-    InvalidAllocation = 70,
-    /// Allocation weights do not sum to exactly 10_000 bps.
-    AllocationWeightsMismatch = 71,
+    // --- multi-strategy routing ---
+    /// A routing weight was zero, above `10_000` bps, or would push the
+    /// total configured weight above `10_000` bps.
+    InvalidRouteWeight = 70,
+    /// Adding the strategy would exceed `routing::MAX_ROUTES` routes.
+    TooManyRoutes = 71,
+    /// No eligible routes are configured, so a deposit cannot be routed.
+    NoRoutes = 72,
 
-    // --- slippage ---
-    /// The provided max slippage (basis points) exceeds `MAX_SLIPPAGE_BPS`.
-    SlippageTooHigh = 80,
-    /// The observed slippage is above the configured maximum.
-    SlippageExceeded = 81,
+    // --- emergency strategy exit ---
+    /// An emergency exit is already pending for this strategy.
+    EmergencyExitAlreadyTriggered = 73,
+    /// No pending emergency exit exists for this strategy.
+    EmergencyExitNotTriggered = 74,
+    /// The strategy is under emergency exit and cannot receive new routes.
+    StrategyInEmergencyExit = 75,
+
+    // --- yield reinvestment ---
+    /// The reinvest flag is already set to the requested value.
+    ReinvestUnchanged = 76,
+    /// Yield reinvestment is disabled.
+    ReinvestDisabled = 77,
+
+    // --- performance tracking ---
+    /// A performance report was malformed (non-positive principal, or a
+    /// loss larger than the principal).
+    InvalidPerformance = 78,
+    /// No performance has been recorded for this strategy yet.
+    PerformanceNotFound = 79,
 }

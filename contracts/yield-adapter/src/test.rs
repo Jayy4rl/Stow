@@ -16,9 +16,10 @@
 
 mod adapter_fee_test;
 mod admin_test;
-mod allocation_test;
-mod harvest_schedule_test;
-mod slippage_test;
+mod min_harvest_test;
+mod pause_test;
+mod strategy_whitelist_test;
+mod withdraw_queue_test;
 
 use soroban_sdk::testutils::{
     Address as _, Events as _, Ledger, LedgerInfo, MockAuth, MockAuthInvoke,

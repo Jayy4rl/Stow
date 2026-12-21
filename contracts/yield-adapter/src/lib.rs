@@ -26,10 +26,10 @@
 //! - [`harvest`] — report strategy yield/loss, apply performance fee
 //! - [`fees`] — sweep accrued performance fees to the treasury
 //! - [`circuit_breaker`] — emergency pull of funds out of the strategy
-//! - [`allocation`] — strategy allocation weights
-//! - [`harvest_schedule`] — schedule / execute a future harvest
-//! - [`slippage`] — max-slippage configuration and checks
-//! - [`adapter_fee`] — annualized adapter fee accrual and collection
+//! - [`pause`] — adapter pause switch
+//! - [`min_harvest`] — minimum harvest threshold
+//! - [`strategy_whitelist`] — strategy address allow-list
+//! - [`withdraw_queue`] — FIFO yield withdrawal queue
 
 mod accounting;
 mod adapter_fee;
@@ -37,17 +37,21 @@ mod admin;
 mod allocation;
 mod circuit_breaker;
 mod deposit;
+mod emergency_exit;
 mod error;
 mod events;
 mod fees;
 mod harvest;
-mod harvest_schedule;
+mod min_harvest;
+mod pause;
 mod risk_tier;
-mod slippage;
+mod routing;
 mod storage;
 mod strategy;
+mod strategy_whitelist;
 mod types;
 mod withdraw;
+mod withdraw_queue;
 
 #[cfg(test)]
 mod mock_strategy;
@@ -56,11 +60,11 @@ mod test;
 
 use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, String, Vec};
 
-use crate::adapter_fee::AdapterFeeState;
-use crate::allocation::StrategyAllocation;
+use crate::emergency_exit::EmergencyExit;
 use crate::error::Error;
-use crate::harvest_schedule::HarvestSchedule;
+use crate::pause::AdapterPauseState;
 use crate::types::{Position, StrategyInfo, WithdrawRequest};
+use crate::withdraw_queue::QueuedWithdrawal;
 
 #[contract]
 pub struct YieldAdapter;
@@ -125,6 +129,26 @@ impl YieldAdapter {
         admin::is_paused(&env)
     }
 
+    /// Engage the adapter pause switch. Admin only. Emits `adapter_paused`.
+    pub fn pause_adapter(env: Env, caller: Address) -> Result<(), Error> {
+        pause::pause_adapter(&env, caller)
+    }
+
+    /// Release the adapter pause switch. Admin only. Emits `adapter_unpaused`.
+    pub fn unpause_adapter(env: Env, caller: Address) -> Result<(), Error> {
+        pause::unpause_adapter(&env, caller)
+    }
+
+    /// Whether the adapter pause switch is engaged.
+    pub fn is_adapter_paused(env: Env) -> bool {
+        pause::is_adapter_paused(&env)
+    }
+
+    /// Full adapter pause state (who paused it and when).
+    pub fn adapter_pause_state(env: Env) -> AdapterPauseState {
+        pause::pause_state(&env)
+    }
+
     pub fn withdraw_cooldown(env: Env) -> u64 {
         admin::withdraw_cooldown(&env)
     }
@@ -183,19 +207,30 @@ impl YieldAdapter {
         risk_tier::get_risk_tier(&env, strategy_id)
     }
 
-    /// Replace the strategy allocation weights. Admin only. Weights are in
-    /// bps and must sum to 10_000. Emits `allocation_set`.
-    pub fn set_allocation(
-        env: Env,
-        caller: Address,
-        allocations: Vec<StrategyAllocation>,
-    ) -> Result<(), Error> {
-        allocation::set_allocation(&env, caller, allocations)
+    /// Add a strategy address to the whitelist. Admin only.
+    /// Emits `strategy_whitelisted`.
+    pub fn whitelist_strategy(env: Env, caller: Address, strategy: Address) -> Result<(), Error> {
+        strategy_whitelist::whitelist_strategy(&env, caller, strategy)
     }
 
-    /// Current strategy allocation (empty if unset). Emits `allocation_queried`.
-    pub fn get_allocation(env: Env) -> Vec<StrategyAllocation> {
-        allocation::get_allocation(&env)
+    /// Remove a strategy address from the whitelist. Admin only.
+    /// Emits `strategy_unwhitelisted`.
+    pub fn unwhitelist_strategy(
+        env: Env,
+        caller: Address,
+        strategy: Address,
+    ) -> Result<(), Error> {
+        strategy_whitelist::unwhitelist_strategy(&env, caller, strategy)
+    }
+
+    /// Whether a strategy address is whitelisted.
+    pub fn is_strategy_whitelisted(env: Env, strategy: Address) -> bool {
+        strategy_whitelist::is_strategy_whitelisted(&env, &strategy)
+    }
+
+    /// Number of whitelisted strategy addresses.
+    pub fn whitelisted_strategy_count(env: Env) -> u32 {
+        strategy_whitelist::whitelisted_strategy_count(&env)
     }
 
     pub fn get_strategy(env: Env, strategy_id: u64) -> Result<StrategyInfo, Error> {
@@ -253,6 +288,30 @@ impl YieldAdapter {
         withdraw::get_withdraw_request(&env, request_id)
     }
 
+    /// Queue a withdrawal of `shares` for FIFO processing.
+    /// Emits `withdrawal_queued`.
+    pub fn queue_withdrawal(env: Env, owner: Address, shares: i128) -> Result<u64, Error> {
+        withdraw_queue::queue_withdrawal(&env, owner, shares)
+    }
+
+    /// Process up to `max_items` queued withdrawals. Admin only.
+    /// Emits `withdrawal_queue_processed`.
+    pub fn process_withdrawal_queue(
+        env: Env,
+        caller: Address,
+        max_items: u32,
+    ) -> Result<u32, Error> {
+        withdraw_queue::process_withdrawal_queue(&env, caller, max_items)
+    }
+
+    pub fn get_queued_withdrawal(env: Env, queue_id: u64) -> Result<QueuedWithdrawal, Error> {
+        withdraw_queue::get_queued_withdrawal(&env, queue_id)
+    }
+
+    pub fn withdrawal_queue_length(env: Env) -> u64 {
+        withdraw_queue::withdrawal_queue_length(&env)
+    }
+
     // --- accounting ----------------------------------------------------------
     pub fn total_assets(env: Env) -> i128 {
         accounting::total_assets(&env)
@@ -271,34 +330,20 @@ impl YieldAdapter {
         harvest::harvest(&env, caller)
     }
 
-    /// Schedule the next harvest for `execute_after` (ledger timestamp).
-    /// Admin only. Emits `harvest_scheduled`.
-    pub fn schedule_harvest(env: Env, caller: Address, execute_after: u64) -> Result<(), Error> {
-        harvest_schedule::schedule_harvest(&env, caller, execute_after)
+    /// Set the minimum harvestable yield (stroops; `0` disables). Admin only.
+    /// Emits `min_harvest_set`.
+    pub fn set_min_harvest(env: Env, caller: Address, threshold: i128) -> Result<(), Error> {
+        min_harvest::set_min_harvest(&env, caller, threshold)
     }
 
-    /// Run the pending scheduled harvest once it is due. Emits
-    /// `harvest_executed`; returns the harvest delta.
-    pub fn execute_harvest(env: Env, caller: Address) -> Result<i128, Error> {
-        harvest_schedule::execute_harvest(&env, caller)
+    /// Whether `amount` of pending yield meets the minimum harvest threshold.
+    /// Emits `min_harvest_checked`.
+    pub fn check_min_harvest(env: Env, amount: i128) -> Result<bool, Error> {
+        min_harvest::check_min_harvest(&env, amount)
     }
 
-    /// The current (pending or last executed) harvest schedule, if any.
-    pub fn get_harvest_schedule(env: Env) -> Option<HarvestSchedule> {
-        harvest_schedule::get_harvest_schedule(&env)
-    }
-
-    // --- slippage ----------------------------------------------------------------
-    /// Set the max tolerated slippage in bps. Admin only. Emits
-    /// `max_slippage_set`.
-    pub fn set_max_slippage(env: Env, caller: Address, bps: u32) -> Result<(), Error> {
-        slippage::set_max_slippage(&env, caller, bps)
-    }
-
-    /// Slippage (bps) of receiving `actual` against `expected`; errors
-    /// `SlippageExceeded` above the configured max. Emits `slippage_checked`.
-    pub fn check_slippage(env: Env, expected: i128, actual: i128) -> Result<u32, Error> {
-        slippage::check_slippage(&env, expected, actual)
+    pub fn min_harvest(env: Env) -> i128 {
+        min_harvest::min_harvest(&env)
     }
 
     // --- fees ------------------------------------------------------------------
@@ -330,5 +375,86 @@ impl YieldAdapter {
     // --- circuit breaker -------------------------------------------------------
     pub fn emergency_withdraw_all(env: Env, caller: Address) -> Result<i128, Error> {
         circuit_breaker::emergency_withdraw_all(&env, caller)
+    }
+
+    // --- multi-strategy routing -----------------------------------------------
+    /// Add a registered strategy to the route table with `weight_bps`, or
+    /// update its weight. Admin only. Returns the table's total weight.
+    pub fn add_strategy(
+        env: Env,
+        caller: Address,
+        strategy_id: u64,
+        weight_bps: u32,
+    ) -> Result<u32, Error> {
+        routing::add_strategy(&env, caller, strategy_id, weight_bps)
+    }
+
+    /// Split `amount` across the routed strategies by weight.
+    pub fn route_deposit(env: Env, amount: i128) -> Result<Vec<RouteAllocation>, Error> {
+        routing::route_deposit(&env, amount)
+    }
+
+    pub fn get_routes(env: Env) -> Vec<StrategyRoute> {
+        routing::get_routes(&env)
+    }
+
+    // --- emergency strategy exit ----------------------------------------------
+    /// Flag a strategy for emergency exit. Admin only.
+    pub fn trigger_emergency_exit(
+        env: Env,
+        caller: Address,
+        strategy_id: u64,
+    ) -> Result<EmergencyExit, Error> {
+        emergency_exit::trigger_emergency_exit(&env, caller, strategy_id)
+    }
+
+    /// Pull funds out of a strategy flagged for emergency exit. Admin only.
+    pub fn complete_emergency_exit(
+        env: Env,
+        caller: Address,
+        strategy_id: u64,
+    ) -> Result<EmergencyExit, Error> {
+        emergency_exit::complete_emergency_exit(&env, caller, strategy_id)
+    }
+
+    pub fn get_emergency_exit(env: Env, strategy_id: u64) -> Result<EmergencyExit, Error> {
+        emergency_exit::get_emergency_exit(&env, strategy_id)
+    }
+
+    // --- yield reinvestment ---------------------------------------------------
+    /// Turn yield reinvestment on or off. Admin only.
+    pub fn set_reinvest(env: Env, caller: Address, enabled: bool) -> Result<(), Error> {
+        reinvest::set_reinvest(&env, caller, enabled)
+    }
+
+    /// Reinvest free idle funds into the active strategy. Admin only.
+    /// Returns the running total reinvested.
+    pub fn reinvest_yield(env: Env, caller: Address, amount: i128) -> Result<i128, Error> {
+        reinvest::reinvest_yield(&env, caller, amount)
+    }
+
+    pub fn is_reinvest_enabled(env: Env) -> bool {
+        reinvest::is_reinvest_enabled(&env)
+    }
+
+    pub fn total_reinvested(env: Env) -> i128 {
+        reinvest::total_reinvested(&env)
+    }
+
+    // --- performance tracking -------------------------------------------------
+    /// Record one period's yield/loss for a strategy. Admin only.
+    pub fn record_performance(
+        env: Env,
+        caller: Address,
+        strategy_id: u64,
+        principal: i128,
+        period_yield: i128,
+    ) -> Result<StrategyPerformance, Error> {
+        performance::record_performance(&env, caller, strategy_id, principal, period_yield)
+    }
+
+    /// Performance record of a strategy. Emits `performance_queried`.
+    pub fn get_performance(env: Env, strategy_id: u64) -> Result<StrategyPerformance, Error> {
+        performance::get_performance(&env, strategy_id)
     }
 }
