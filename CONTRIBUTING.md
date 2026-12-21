@@ -1,9 +1,9 @@
 # Contributing to InsightArena
-
+  
 Thanks for your interest in contributing. This guide covers everything you need to get started with the **backend** (NestJS) and **contract** (Soroban/Rust) and how to make sure your changes pass CI before opening a PR.
 
----
-
+--- 
+ 
 ## Table of Contents
 
 - [Project Structure](#project-structure)

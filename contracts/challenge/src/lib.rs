@@ -28,63 +28,46 @@
 //!
 //! If nobody succeeds, or fewer than `min_participants` joined, no penalty is
 //! taken and everyone gets their stake and savings back.
-//!
-//! # Reward pool split
-//!
-//! The creator can earmark the prize pool for chosen recipients instead of
-//! the winners: [`ChallengeContract::configure_split`] records a share list
-//! (basis points summing to 10 000) in persistent storage, and while it is in
-//! force settlement returns stakes and savings only, reserving the pool.
-//! [`ChallengeContract::distribute_rewards`] then pays the whole remaining
-//! pool to the recipients after the deadline. Both entrypoints emit their
-//! `SplitConfigured` and `RewardsDistributed` events.
-//!
-//! The creator may also manage per-participant leaderboard scores with
-//! [`ChallengeContract::update_score`]; scores are stored persistently and
-//! queried in descending order by [`ChallengeContract::get_leaderboard`].
-//! Creator-awarded badges are stored per participant and can be revoked with
-//! [`ChallengeContract::revoke_badge`].
-//! The creator can pause gameplay; resuming extends the deadline by the pause
-//! duration and excludes that duration from consistency-period calculations.
 
-mod badges;
-mod entry_fee;
-mod leaderboard;
-mod pause;
-mod reward_split;
+mod archive;
 mod types;
+mod winner;
+
+#[cfg(test)]
+#[path = "test/cancel_refund_test.rs"]
+mod cancel_refund_test;
 
 #[cfg(test)]
 #[path = "test/challenge_test.rs"]
 mod challenge_test;
 
 #[cfg(test)]
-#[path = "test/entry_fee_test.rs"]
-mod entry_fee_test;
-
-#[cfg(test)]
-#[path = "test/badges_test.rs"]
-mod badges_test;
-
-#[cfg(test)]
-#[path = "test/leaderboard_test.rs"]
-mod leaderboard_test;
-
-#[cfg(test)]
-#[path = "test/pause_test.rs"]
-mod pause_test;
-
-#[cfg(test)]
-#[path = "test/reward_split_test.rs"]
-mod reward_split_test;
+#[path = "test/archive_test.rs"]
+mod archive_test;
 
 use soroban_sdk::{contract, contractimpl, symbol_short, token, Address, Env, Vec};
 
-pub use crate::badges::{MAX_BADGE_NAME_LEN, MAX_BADGES_PER_PARTICIPANT};
+#[cfg(test)]
+#[path = "test/referral_test.rs"]
+mod referral_test;
+
+#[cfg(test)]
+#[path = "test/recurring_test.rs"]
+mod recurring_test;
+
+#[cfg(test)]
+#[path = "test/disputes_test.rs"]
+mod disputes_test;
+
+use soroban_sdk::{contract, contractimpl, symbol_short, token, Address, Env, String, Vec};
+
+pub use crate::disputes::{Dispute, DisputeStatus};
+pub use crate::recurring::RecurrenceSchedule;
+pub use crate::referral::ReferralEntry;
 pub use crate::reward_split::{MAX_SPLIT_RECIPIENTS, TOTAL_SHARE_BPS};
 pub use crate::types::{
-    BadgeState, Challenge, ChallengeConfig, ChallengeKind, ChallengeStatus, DataKey, EntryFeeState,
-    Error, LeaderboardEntry, Participant, PauseState, RewardSplit,
+    Challenge, ChallengeConfig, ChallengeKind, ChallengeRefund, ChallengeStatus, DataKey, Error,
+    JoinDeadline, Milestone, Participant, RewardSplit,
 };
 
 /// Most participants a single challenge can hold. Settlement walks the
@@ -205,6 +188,11 @@ impl ChallengeContract {
         let now = env.ledger().timestamp();
         pause::ensure_active(&env, challenge_id)?;
         if challenge.status != ChallengeStatus::Open || now >= challenge.config.deadline {
+            return Err(Error::ChallengeEnded);
+        }
+        // A configured join deadline closes the roster earlier than the
+        // challenge's own deadline; deposits stay open until that one.
+        if deadline::joins_closed(&env, challenge_id) {
             return Err(Error::ChallengeEnded);
         }
         if load_participant(&env, challenge_id, participant.clone()).is_some() {
@@ -338,6 +326,7 @@ impl ChallengeContract {
     ///
     /// # Errors
     /// - [`Error::NotFound`]          if the challenge does not exist.
+    /// - [`Error::ChallengeClosed`]   if the challenge was cancelled.
     /// - [`Error::ChallengeNotEnded`] if the deadline has not passed.
     /// - [`Error::ChallengePaused`]  if the challenge is paused.
     /// - [`Error::NotAParticipant`]   if `participant` did not join.
@@ -346,7 +335,10 @@ impl ChallengeContract {
         extend_instance_ttl(&env);
 
         let mut challenge = load_challenge(&env, challenge_id)?;
-        pause::ensure_active(&env, challenge_id)?;
+        // A cancelled challenge pays out only through the refund path.
+        if challenge.status == ChallengeStatus::Cancelled {
+            return Err(Error::ChallengeClosed);
+        }
         if env.ledger().timestamp() < challenge.config.deadline {
             return Err(Error::ChallengeNotEnded);
         }
@@ -590,6 +582,143 @@ impl ChallengeContract {
         reward_split::get(&env, challenge_id)
     }
 
+    /// Cancel a challenge and initiate the refund of every participant's
+    /// stake and savings. Creator-only, and only before the deadline while
+    /// nothing has settled; the refund totals are fixed in persistent
+    /// storage and the challenge stops accepting joins, deposits and
+    /// settlement. Emits `ChallengeCancelled`. See [`cancel_refund`].
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`]                  if the challenge does not exist.
+    /// - [`Error::Unauthorized`]              if `creator` did not create it.
+    /// - [`Error::ChallengeAlreadyCancelled`] if it was already cancelled.
+    /// - [`Error::ChallengeClosed`]           if the challenge is fully settled.
+    /// - [`Error::ChallengeEnded`]            if the deadline has passed.
+    /// - [`Error::Overflow`]                  on arithmetic overflow.
+    pub fn cancel_challenge(
+        env: Env,
+        creator: Address,
+        challenge_id: u64,
+    ) -> Result<(), Error> {
+        cancel_refund::cancel(&env, creator, challenge_id)
+    }
+
+    /// Claim one participant's refund on a cancelled challenge: their stake
+    /// plus everything they saved, paid in full (no penalty is ever taken on
+    /// a refund). Advances the stored refund state and completes it on the
+    /// last participant's claim; returns the resulting [`ChallengeRefund`]
+    /// record. Emits `RefundClaimed`.
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`]              if the challenge does not exist.
+    /// - [`Error::RefundNotConfigured`]  if the challenge was not cancelled.
+    /// - [`Error::NotAParticipant`]      if `participant` did not join.
+    /// - [`Error::RefundAlreadyClaimed`] if `participant` already claimed.
+    /// - [`Error::Overflow`]             on arithmetic overflow.
+    pub fn claim_refund(
+        env: Env,
+        participant: Address,
+        challenge_id: u64,
+    ) -> Result<ChallengeRefund, Error> {
+        cancel_refund::claim(&env, participant, challenge_id)
+    }
+
+    /// Read a challenge's refund record, if the challenge was cancelled.
+    pub fn get_refund(env: Env, challenge_id: u64) -> Option<ChallengeRefund> {
+        cancel_refund::get(&env, challenge_id)
+    }
+
+    /// Close a challenge's join window earlier than its deadline: from the
+    /// given timestamp new participants can no longer join, while deposits
+    /// stay open until the challenge's own deadline. Creator-only; see
+    /// [`deadline`]. Re-settable until the deadline takes effect. Emits
+    /// `DeadlineSet`.
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`]                if the challenge does not exist.
+    /// - [`Error::Unauthorized`]            if `creator` did not create it.
+    /// - [`Error::ChallengeClosed`]         if the challenge is fully settled.
+    /// - [`Error::DeadlineAlreadyEnforced`] if the join deadline already took effect.
+    /// - [`Error::InvalidTimestamp`]        if `deadline` is not in the future.
+    /// - [`Error::InvalidParameters`]       if `deadline` is past the challenge's
+    ///   own deadline.
+    pub fn set_join_deadline(
+        env: Env,
+        creator: Address,
+        challenge_id: u64,
+        deadline: u64,
+    ) -> Result<(), Error> {
+        deadline::set(&env, creator, challenge_id, deadline)
+    }
+
+    /// Read a challenge's join deadline, completing it if its timestamp has
+    /// passed: that first observation marks it enforced and emits
+    /// `DeadlineEnforced`; later calls only read the state back. Returns the
+    /// stored [`JoinDeadline`] record.
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`]        if the challenge does not exist.
+    /// - [`Error::DeadlineNotSet`]  if no join deadline was configured.
+    pub fn check_deadline(env: Env, challenge_id: u64) -> Result<JoinDeadline, Error> {
+        deadline::check(&env, challenge_id)
+    }
+
+    /// Read a challenge's join deadline, if one is configured.
+    pub fn get_join_deadline(env: Env, challenge_id: u64) -> Option<JoinDeadline> {
+        deadline::get(&env, challenge_id)
+    }
+
+    /// Pin (or re-pin) a progress milestone on the caller's own savings in a
+    /// challenge: a stroop target that [`ChallengeContract::complete_milestone`]
+    /// checks the participant's progress against. Participant-only, and only
+    /// while the challenge is live; re-pinnable until the milestone is
+    /// completed. Emits `MilestoneAdded`. See [`milestones`].
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`]                  if the challenge does not exist.
+    /// - [`Error::NotAParticipant`]           if `participant` has not joined.
+    /// - [`Error::ChallengeEnded`]            if the challenge is settling,
+    ///   fully settled, or past its deadline.
+    /// - [`Error::ChallengeAlreadyCancelled`] if the challenge was cancelled.
+    /// - [`Error::MilestoneAlreadyCompleted`]  if the milestone was already
+    ///   completed.
+    /// - [`Error::InvalidAmount`]             if `target` is not positive.
+    pub fn add_milestone(
+        env: Env,
+        participant: Address,
+        challenge_id: u64,
+        target: i128,
+    ) -> Result<Milestone, Error> {
+        milestones::add(&env, participant, challenge_id, target)
+    }
+
+    /// Read the participant's milestone, completing it if their savings have
+    /// reached its target: the first such observation marks the record
+    /// completed, stamps the completion and emits `MilestoneCompleted`;
+    /// earlier calls only report the state back, and later ones read the
+    /// completed record unchanged. Only the milestone's own participant may
+    /// call it. Returns the stored [`Milestone`] record.
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`]                  if the challenge does not exist.
+    /// - [`Error::Unauthorized`]              if `caller` is not `participant`.
+    /// - [`Error::ChallengeClosed`]           if the challenge is fully settled.
+    /// - [`Error::ChallengeAlreadyCancelled`] if the challenge was cancelled.
+    /// - [`Error::MilestoneNotFound`]         if no milestone was pinned.
+    pub fn complete_milestone(
+        env: Env,
+        caller: Address,
+        challenge_id: u64,
+        participant: Address,
+    ) -> Result<Milestone, Error> {
+        milestones::complete(&env, caller, challenge_id, participant)
+    }
+
+    /// Read a participant's milestone, if one is pinned (completed or not).
+    pub fn get_milestone(env: Env, challenge_id: u64, participant: Address) -> Option<Milestone> {
+        milestones::get(&env, challenge_id, participant)
+    }
+
     /// Read a challenge.
     pub fn get_challenge(env: Env, challenge_id: u64) -> Result<Challenge, Error> {
         load_challenge(&env, challenge_id)
@@ -615,6 +744,37 @@ impl ChallengeContract {
         let challenge = load_challenge(&env, challenge_id)?;
         let p = load_participant(&env, challenge_id, participant).ok_or(Error::NotAParticipant)?;
         is_successful(&challenge.config, &p)
+    }
+
+    /// Archive a closed challenge. Only the creator can archive.
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`] if the challenge does not exist.
+    /// - [`Error::CannotArchive`] if the challenge is not Closed or caller is not the creator.
+    /// - [`Error::AlreadyArchived`] if the challenge is already archived.
+    pub fn archive_challenge(env: Env, challenge_id: u64, caller: Address) -> Result<(), Error> {
+        archive::archive_challenge_internal(&env, challenge_id, &caller)?;
+
+        env.events().publish(
+            (symbol_short!("challenge"), symbol_short!("archived")),
+            (challenge_id, caller),
+        );
+        Ok(())
+    }
+
+    /// Restore an archived challenge. Only the creator can restore.
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`] if the challenge does not exist.
+    /// - [`Error::CannotRestore`] if the challenge is not Archived or caller is not the creator.
+    pub fn restore_challenge(env: Env, challenge_id: u64, caller: Address) -> Result<(), Error> {
+        archive::restore_challenge_internal(&env, challenge_id, &caller)?;
+
+        env.events().publish(
+            (symbol_short!("challenge"), symbol_short!("restored")),
+            (challenge_id, caller),
+        );
+        Ok(())
     }
 }
 
@@ -682,13 +842,13 @@ fn finalize(env: &Env, challenge: &mut Challenge) -> Result<(), Error> {
     Ok(())
 }
 
-fn extend_instance_ttl(env: &Env) {
+pub(crate) fn extend_instance_ttl(env: &Env) {
     env.storage()
         .instance()
         .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
 }
 
-fn bump(env: &Env, key: &DataKey) {
+pub(crate) fn bump(env: &Env, key: &DataKey) {
     env.storage().persistent().extend_ttl(
         key,
         PERSISTENT_LIFETIME_THRESHOLD,
@@ -728,7 +888,7 @@ fn save_participants(env: &Env, challenge_id: u64, list: &Vec<Address>) {
     bump(env, &key);
 }
 
-fn load_challenge(env: &Env, challenge_id: u64) -> Result<Challenge, Error> {
+pub(crate) fn load_challenge(env: &Env, challenge_id: u64) -> Result<Challenge, Error> {
     let key = DataKey::Challenge(challenge_id);
     let challenge = env
         .storage()
@@ -739,7 +899,7 @@ fn load_challenge(env: &Env, challenge_id: u64) -> Result<Challenge, Error> {
     Ok(challenge)
 }
 
-fn save_challenge(env: &Env, challenge: &Challenge) {
+pub(crate) fn save_challenge(env: &Env, challenge: &Challenge) {
     let key = DataKey::Challenge(challenge.id);
     env.storage().persistent().set(&key, challenge);
     bump(env, &key);

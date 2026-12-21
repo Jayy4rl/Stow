@@ -23,6 +23,7 @@ mod challenge;
 mod collateral;
 mod conditional;
 mod delegation;
+mod dust;
 mod error;
 mod events;
 mod fees;
@@ -43,6 +44,7 @@ mod recurring;
 pub mod rewards;
 mod rollover;
 mod roundup;
+mod snapshot;
 mod storage;
 mod timelock;
 mod types;
@@ -70,11 +72,15 @@ mod profit_share_test;
 #[path = "test/withdraw_whitelist_test.rs"]
 mod withdraw_whitelist_test;
 
+#[cfg(test)]
+#[path = "test/snapshot_test.rs"]
+mod snapshot_test;
+
 use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, Map, String, Vec};
 
 use crate::error::Error;
 use crate::types::{
-    Challenge, ChallengeKind, CompoundFrequency, Delegation, FlexibleAccount, Goal, Group,
+    BalanceSnapshot, Challenge, ChallengeKind, CompoundFrequency, Delegation, FlexibleAccount, Goal, Group,
     GroupLimits, GroupWithdrawalRequest, InheritancePlan, InsuranceClaimRecord, InterestAccount, LockedPlan,
     PermissionLevel, Proposal, QueuedAction, RecurringDeposit, RecurringFrequency, RewardState,
     RewardsConfig, RoundupConfig, RoundupLevel, TimelockAction, UpgradeProposal,
@@ -1212,5 +1218,28 @@ impl SavingsVault {
     /// Whether `address` is on the withdrawal-address whitelist.
     pub fn is_withdraw_whitelisted(env: Env, address: Address) -> bool {
         withdraw_whitelist::is_withdraw_whitelisted(&env, &address)
+    }
+
+    // --- balance snapshot (#703) ------------------------------------------
+
+    /// Capture the caller's current flexible-account balance as a snapshot.
+    ///
+    /// - `owner.require_auth()`. Only the account owner can take their own
+    ///   snapshot.
+    /// - Errors `NotFound` if the owner has no flexible account yet.
+    /// - Overwrites any previously stored snapshot for the same owner.
+    /// - Emits a `snapshot_taken` event.
+    pub fn take_snapshot(env: Env, owner: Address) -> Result<(), Error> {
+        snapshot::take_snapshot(&env, owner)
+    }
+
+    /// Return the most recent snapshot taken for `owner`.
+    ///
+    /// - No auth required — snapshots are public read.
+    /// - Errors `SnapshotNotFound` if `take_snapshot` has never been called
+    ///   for this owner.
+    /// - Emits a `snapshot_queried` event.
+    pub fn get_snapshot(env: Env, owner: Address) -> Result<BalanceSnapshot, Error> {
+        snapshot::get_snapshot(&env, owner)
     }
 }

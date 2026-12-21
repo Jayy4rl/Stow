@@ -298,3 +298,15 @@ pub const TOPIC_WITHDRAW_ADDRESS_ADDED: &str = "WithdrawAddressAdded";
 /// Topics: `(Symbol("WithdrawAddressRemoved"), address: Address)`
 /// Data:   `(address: Address, whitelist_size: u32, timestamp: u64)`
 pub const TOPIC_WITHDRAW_ADDRESS_REMOVED: &str = "WithdrawAddressRemoved";
+
+// --- balance snapshot (#703) ----------------------------------------------
+/// Emitted at the end of a successful `take_snapshot` call.
+///
+/// Topics: `(Symbol("snapshot_taken"), owner: Address)`
+/// Data:   `(owner: Address, balance: i128, taken_at: u64)`
+pub const TOPIC_SNAPSHOT_TAKEN: &str = "snapshot_taken";
+/// Emitted at the end of a successful `get_snapshot` call.
+///
+/// Topics: `(Symbol("snapshot_queried"), owner: Address)`
+/// Data:   `(owner: Address, balance: i128, taken_at: u64)`
+pub const TOPIC_SNAPSHOT_QUERIED: &str = "snapshot_queried";

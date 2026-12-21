@@ -31,35 +31,12 @@ pub enum Error {
     AlreadySettled = 10,
     /// An arithmetic operation overflowed.
     Overflow = 11,
-    /// The caller is not allowed to perform this action.
-    Unauthorized = 12,
-    /// A reward-split share list is malformed (see
-    /// [`crate::reward_split::validate`]).
-    InvalidSplit = 13,
-    /// No reward split has been configured for the challenge.
-    SplitNotConfigured = 14,
-    /// The reward split was already distributed.
-    SplitAlreadyDistributed = 15,
-    /// The challenge is fully settled; its reward pool is gone.
-    ChallengeClosed = 16,
-    /// No entry fee has been configured for the challenge.
-    EntryFeeNotConfigured = 17,
-    /// A leaderboard score is negative.
-    InvalidScore = 18,
-    /// A badge name is empty or exceeds its maximum length.
-    InvalidBadge = 19,
-    /// The participant already has this active badge.
-    BadgeAlreadyAwarded = 20,
-    /// The requested badge does not exist.
-    BadgeNotFound = 21,
-    /// The requested badge has already been revoked.
-    BadgeAlreadyRevoked = 22,
-    /// The participant has reached the maximum number of distinct badges.
-    BadgeLimitReached = 23,
-    /// Challenge actions are disabled while the challenge is paused.
-    ChallengePaused = 24,
-    /// The requested pause or resume transition is not valid.
-    InvalidPauseState = 25,
+    /// The challenge cannot be archived (not in Closed state or not authorized).
+    CannotArchive = 12,
+    /// The challenge is already archived.
+    AlreadyArchived = 13,
+    /// The challenge cannot be restored (not in Archived state or not authorized).
+    CannotRestore = 14,
 }
 
 /// How a participant's success is measured. The unit of
@@ -90,6 +67,8 @@ pub enum ChallengeStatus {
     Settling,
     /// Every participant has been settled; no funds remain.
     Closed,
+    /// Challenge has been archived by the creator; can be restored.
+    Archived,
 }
 
 /// Parameters for [`crate::ChallengeContract::create_challenge`].
@@ -166,8 +145,10 @@ pub struct Participant {
     /// Index of the last period with a deposit.
     pub last_period: u64,
     pub joined_at: u64,
+    /// Whether the participant was paid out — settled, or refunded on a
+    /// cancelled challenge.
     pub settled: bool,
-    /// Amount paid out on settlement.
+    /// Amount paid out on settlement (or on claiming a refund).
     pub payout: i128,
 }
 
@@ -198,31 +179,78 @@ pub struct RewardSplit {
     pub total_paid: i128,
 }
 
-/// Entry-fee settings and accounting for one challenge.
+/// A challenge's join deadline: the timestamp after which new participants
+/// may no longer join, earlier than the challenge's own deadline.
 ///
-/// Stored under [`DataKey::EntryFee`] in persistent storage.
+/// Stored under [`DataKey::JoinDeadline`] in persistent storage once the
+/// challenge creator has configured it; mutated in place when it is enforced.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
-pub struct EntryFeeState {
+pub struct JoinDeadline {
+    /// The challenge whose join window this deadline closes.
     pub challenge_id: u64,
-    /// Additional fee charged per participant in addition to the refundable stake.
-    pub amount: i128,
-    /// Fees accrued from joins and not yet transferred to the creator.
-    pub accrued: i128,
-    /// Fees transferred to the creator over the challenge's lifetime.
-    pub total_collected: i128,
-    pub configured_at: u64,
+    /// Ledger timestamp after which joins are rejected.
+    pub deadline: u64,
+    /// Ledger timestamp of the latest (re)configuration.
+    pub set_at: u64,
+    /// Whether the deadline has taken effect (joins are closed for good).
+    pub enforced: bool,
+    /// Ledger timestamp of the enforcement; `0` while not enforced.
+    pub enforced_at: u64,
 }
 
-/// One participant's persisted score and the timestamp of its latest update.
+/// A cancelled challenge's refund: the state created by
+/// [`crate::ChallengeContract::cancel_challenge`] and completed one claim at
+/// a time by [`crate::ChallengeContract::claim_refund`].
+///
+/// Stored under [`DataKey::Refund`] in persistent storage once the challenge
+/// creator has cancelled it; mutated in place as participants claim.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
-pub struct LeaderboardEntry {
+pub struct ChallengeRefund {
+    /// The cancelled challenge whose funds this record refunds.
     pub challenge_id: u64,
+    /// Ledger timestamp of the cancellation.
+    pub cancelled_at: u64,
+    /// Participants whose stake and savings the refund covers.
+    pub participant_count: u32,
+    /// Total stroops the refund covers: every stake plus every saving.
+    pub total_refund: i128,
+    /// Participants who have claimed so far.
+    pub claimed_count: u32,
+    /// Total stroops paid out by claims so far.
+    pub refunded_amount: i128,
+    /// Whether every participant has claimed.
+    pub completed: bool,
+    /// Ledger timestamp of the completing claim; `0` until then.
+    pub completed_at: u64,
+}
+
+/// A participant's progress milestone: a savings checkpoint pinned on their
+/// own progress in a challenge.
+///
+/// Stored under [`DataKey::Milestone`] in persistent storage once the
+/// participant has pinned it; mutated in place when it is completed.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Milestone {
+    /// The challenge the milestone tracks progress in.
+    pub challenge_id: u64,
+    /// The participant whose savings the milestone watches; only they may
+    /// pin or complete it.
     pub participant: Address,
-    /// Nonnegative score set by the challenge creator.
-    pub score: i128,
-    pub updated_at: u64,
+    /// Savings threshold, in stroops, at which the milestone completes.
+    pub target: i128,
+    /// Ledger timestamp of the latest (re)pinning.
+    pub added_at: u64,
+    /// Whether the participant's savings have been observed at or past
+    /// `target` since the milestone was pinned.
+    pub completed: bool,
+    /// Ledger timestamp of the completion; `0` while uncompleted.
+    pub completed_at: u64,
+    /// The participant's total savings when the milestone completed; `0`
+    /// while uncompleted.
+    pub saved_at_completion: i128,
 }
 
 /// Persistent state for a participant badge.
@@ -266,16 +294,6 @@ pub enum DataKey {
     Participants(u64),
     /// [`Participant`] by challenge id and address (persistent).
     Participant(u64, Address),
-    /// [`RewardSplit`] by challenge id (persistent).
-    RewardSplit(u64),
-    /// [`EntryFeeState`] by challenge id (persistent).
-    EntryFee(u64),
-    /// [`LeaderboardEntry`] by challenge id and participant (persistent).
-    Score(u64, Address),
-    /// [`BadgeState`] by challenge id, participant, and badge name.
-    Badge(u64, Address, String),
-    /// Distinct badge names by challenge id and participant.
-    ParticipantBadges(u64, Address),
-    /// [`PauseState`] by challenge id.
-    Pause(u64),
+    /// Archived [`Challenge`] by id (persistent).
+    ArchivedChallenge(u64),
 }
