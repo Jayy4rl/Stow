@@ -156,6 +156,7 @@ impl ChallengeContract {
         };
         save_challenge(&env, &challenge);
         save_participants(&env, id, &Vec::new(&env));
+        pause::initialize(&env, id);
 
         env.events().publish(
             (symbol_short!("challenge"), symbol_short!("created")),
@@ -178,12 +179,14 @@ impl ChallengeContract {
     /// - [`Error::ChallengeEnded`] if the deadline has passed.
     /// - [`Error::AlreadyJoined`]  if `participant` already joined.
     /// - [`Error::ChallengeFull`]  if `max_participants` is reached.
+    /// - [`Error::ChallengePaused`] if the challenge is paused.
     pub fn join(env: Env, participant: Address, challenge_id: u64) -> Result<(), Error> {
         participant.require_auth();
         extend_instance_ttl(&env);
 
         let mut challenge = load_challenge(&env, challenge_id)?;
         let now = env.ledger().timestamp();
+        pause::ensure_active(&env, challenge_id)?;
         if challenge.status != ChallengeStatus::Open || now >= challenge.config.deadline {
             return Err(Error::ChallengeEnded);
         }
@@ -258,6 +261,7 @@ impl ChallengeContract {
     /// - [`Error::InvalidAmount`]   if `amount` is not positive.
     /// - [`Error::NotFound`]        if the challenge does not exist.
     /// - [`Error::ChallengeEnded`]  if the deadline has passed.
+    /// - [`Error::ChallengePaused`] if the challenge is paused.
     /// - [`Error::NotAParticipant`] if `participant` has not joined.
     pub fn deposit(
         env: Env,
@@ -272,6 +276,7 @@ impl ChallengeContract {
             return Err(Error::InvalidAmount);
         }
         let challenge = load_challenge(&env, challenge_id)?;
+        pause::ensure_active(&env, challenge_id)?;
         let now = env.ledger().timestamp();
         if challenge.status != ChallengeStatus::Open || now >= challenge.config.deadline {
             return Err(Error::ChallengeEnded);
@@ -289,7 +294,13 @@ impl ChallengeContract {
             p.first_deposit = amount;
         }
         if challenge.config.period > 0 {
-            let period = (now - challenge.start) / challenge.config.period;
+            let elapsed = now
+                .checked_sub(challenge.start)
+                .ok_or(Error::InvalidTimestamp)?;
+            let active_elapsed = elapsed
+                .checked_sub(pause::total_paused(&env, challenge_id))
+                .ok_or(Error::Overflow)?;
+            let period = active_elapsed / challenge.config.period;
             if p.deposits == 0 || period != p.last_period {
                 p.active_periods = p.active_periods.checked_add(1).ok_or(Error::Overflow)?;
                 p.last_period = period;
@@ -317,6 +328,7 @@ impl ChallengeContract {
     /// - [`Error::NotFound`]          if the challenge does not exist.
     /// - [`Error::ChallengeClosed`]   if the challenge was cancelled.
     /// - [`Error::ChallengeNotEnded`] if the deadline has not passed.
+    /// - [`Error::ChallengePaused`]  if the challenge is paused.
     /// - [`Error::NotAParticipant`]   if `participant` did not join.
     /// - [`Error::AlreadySettled`]    if `participant` was already settled.
     pub fn settle(env: Env, challenge_id: u64, participant: Address) -> Result<i128, Error> {
@@ -485,6 +497,84 @@ impl ChallengeContract {
     /// - [`Error::NotFound`] if the challenge does not exist.
     pub fn get_leaderboard(env: Env, challenge_id: u64) -> Result<Vec<LeaderboardEntry>, Error> {
         leaderboard::get(&env, challenge_id)
+    }
+
+    /// Pause challenge joins, deposits, settlement, and reward distribution.
+    /// Creator-only. Emits `ChallengePaused`.
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`]          if the challenge does not exist.
+    /// - [`Error::Unauthorized`]      if `creator` did not create the challenge.
+    /// - [`Error::ChallengeEnded`]    if the challenge is no longer open.
+    /// - [`Error::InvalidPauseState`] if the challenge is already paused.
+    /// - [`Error::Overflow`]          if the pause count overflows.
+    pub fn pause_challenge(
+        env: Env,
+        creator: Address,
+        challenge_id: u64,
+    ) -> Result<PauseState, Error> {
+        pause::pause(&env, creator, challenge_id)
+    }
+
+    /// Resume a paused challenge and extend its deadline by the pause duration.
+    /// Creator-only. Emits `ChallengeResumed`.
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`]          if the challenge does not exist.
+    /// - [`Error::Unauthorized`]      if `creator` did not create the challenge.
+    /// - [`Error::InvalidPauseState`] if the challenge is not paused.
+    /// - [`Error::InvalidTimestamp`]  if the ledger timestamp predates the pause.
+    /// - [`Error::Overflow`]          if the extended deadline or total duration overflows.
+    pub fn resume_challenge(
+        env: Env,
+        creator: Address,
+        challenge_id: u64,
+    ) -> Result<PauseState, Error> {
+        pause::resume(&env, creator, challenge_id)
+    }
+
+    /// Read pause state for a challenge.
+    pub fn get_pause_state(env: Env, challenge_id: u64) -> Result<PauseState, Error> {
+        pause::get(&env, challenge_id)
+    }
+
+    /// Award a named badge to a joined participant. Creator-only; a badge can
+    /// be re-awarded after revocation. Emits `BadgeAwarded`.
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`]           if the challenge does not exist.
+    /// - [`Error::Unauthorized`]       if `creator` did not create the challenge.
+    /// - [`Error::NotAParticipant`]    if `participant` has not joined.
+    /// - [`Error::InvalidBadge`]       if `name` is empty or too long.
+    /// - [`Error::BadgeAlreadyAwarded`] if the same badge is already active.
+    /// - [`Error::BadgeLimitReached`]  if the participant has reached the badge cap.
+    pub fn award_badge(
+        env: Env,
+        creator: Address,
+        challenge_id: u64,
+        participant: Address,
+        name: soroban_sdk::String,
+    ) -> Result<BadgeState, Error> {
+        badges::award(&env, creator, challenge_id, participant, name)
+    }
+
+    /// Revoke a participant's active badge. Creator-only. Returns the updated
+    /// badge state and emits `BadgeRevoked`.
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`]          if the challenge does not exist.
+    /// - [`Error::Unauthorized`]      if `creator` did not create the challenge.
+    /// - [`Error::InvalidBadge`]      if `name` is empty or too long.
+    /// - [`Error::BadgeNotFound`]     if the participant has not been awarded the badge.
+    /// - [`Error::BadgeAlreadyRevoked`] if the badge is already revoked.
+    pub fn revoke_badge(
+        env: Env,
+        creator: Address,
+        challenge_id: u64,
+        participant: Address,
+        name: soroban_sdk::String,
+    ) -> Result<BadgeState, Error> {
+        badges::revoke(&env, creator, challenge_id, participant, name)
     }
 
     /// Read a challenge's reward split, if one is configured.
