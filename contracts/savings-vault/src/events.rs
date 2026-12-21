@@ -310,3 +310,15 @@ pub const TOPIC_SNAPSHOT_TAKEN: &str = "snapshot_taken";
 /// Topics: `(Symbol("snapshot_queried"), owner: Address)`
 /// Data:   `(owner: Address, balance: i128, taken_at: u64)`
 pub const TOPIC_SNAPSHOT_QUERIED: &str = "snapshot_queried";
+
+// --- account freeze -------------------------------------------------------
+/// Emitted when an account is frozen.
+///
+/// Topics: `(Symbol("account_frozen"), owner: Address)`
+/// Data:   `(owner: Address, caller: Address, timestamp: u64)`
+pub const TOPIC_ACCOUNT_FROZEN: &str = "account_frozen";
+/// Emitted when an account is unfrozen.
+///
+/// Topics: `(Symbol("account_unfrozen"), owner: Address)`
+/// Data:   `(owner: Address, caller: Address, timestamp: u64)`
+pub const TOPIC_ACCOUNT_UNFROZEN: &str = "account_unfrozen";

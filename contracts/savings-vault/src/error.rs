@@ -177,4 +177,10 @@ pub enum Error {
     // --- Balance snapshot (#703) ---
     /// No balance snapshot has been taken for this owner yet.
     SnapshotNotFound = 161,
+
+    // --- Account freeze ---
+    /// The account is currently frozen; deposits and withdrawals are not permitted.
+    AccountFrozen = 162,
+    /// The account is not frozen; operation requires a frozen account.
+    AccountNotFrozen = 163,
 }
