@@ -75,4 +75,34 @@ pub enum Error {
     /// A batch operation exceeded the maximum allowed number of items
     /// (`MAX_BATCH_SIZE`).
     BatchTooLarge = 62,
+
+    // --- multi-strategy routing ---
+    /// A routing weight was zero, above `10_000` bps, or would push the
+    /// total configured weight above `10_000` bps.
+    InvalidRouteWeight = 70,
+    /// Adding the strategy would exceed `routing::MAX_ROUTES` routes.
+    TooManyRoutes = 71,
+    /// No eligible routes are configured, so a deposit cannot be routed.
+    NoRoutes = 72,
+
+    // --- emergency strategy exit ---
+    /// An emergency exit is already pending for this strategy.
+    EmergencyExitAlreadyTriggered = 73,
+    /// No pending emergency exit exists for this strategy.
+    EmergencyExitNotTriggered = 74,
+    /// The strategy is under emergency exit and cannot receive new routes.
+    StrategyInEmergencyExit = 75,
+
+    // --- yield reinvestment ---
+    /// The reinvest flag is already set to the requested value.
+    ReinvestUnchanged = 76,
+    /// Yield reinvestment is disabled.
+    ReinvestDisabled = 77,
+
+    // --- performance tracking ---
+    /// A performance report was malformed (non-positive principal, or a
+    /// loss larger than the principal).
+    InvalidPerformance = 78,
+    /// No performance has been recorded for this strategy yet.
+    PerformanceNotFound = 79,
 }

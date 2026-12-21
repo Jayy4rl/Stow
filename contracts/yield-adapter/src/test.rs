@@ -15,6 +15,10 @@
 //! strategy migration tests.
 
 mod admin_test;
+mod emergency_exit_test;
+mod performance_test;
+mod reinvest_test;
+mod routing_test;
 
 use soroban_sdk::testutils::{
     Address as _, Events as _, Ledger, LedgerInfo, MockAuth, MockAuthInvoke,

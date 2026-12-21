@@ -26,16 +26,24 @@
 //! - [`harvest`] — report strategy yield/loss, apply performance fee
 //! - [`fees`] — sweep accrued performance fees to the treasury
 //! - [`circuit_breaker`] — emergency pull of funds out of the strategy
+//! - [`routing`] — weighted multi-strategy deposit routing
+//! - [`emergency_exit`] — two-step emergency exit from a single strategy
+//! - [`reinvest`] — yield reinvestment toggle
+//! - [`performance`] — per-strategy performance tracking
 
 mod accounting;
 mod admin;
 mod circuit_breaker;
 mod deposit;
+mod emergency_exit;
 mod error;
 mod events;
 mod fees;
 mod harvest;
+mod performance;
+mod reinvest;
 mod risk_tier;
+mod routing;
 mod storage;
 mod strategy;
 mod types;
@@ -48,7 +56,10 @@ mod test;
 
 use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, String, Vec};
 
+use crate::emergency_exit::EmergencyExit;
 use crate::error::Error;
+use crate::performance::StrategyPerformance;
+use crate::routing::{RouteAllocation, StrategyRoute};
 use crate::types::{Position, StrategyInfo, WithdrawRequest};
 
 #[contract]
@@ -257,5 +268,86 @@ impl YieldAdapter {
     // --- circuit breaker -------------------------------------------------------
     pub fn emergency_withdraw_all(env: Env, caller: Address) -> Result<i128, Error> {
         circuit_breaker::emergency_withdraw_all(&env, caller)
+    }
+
+    // --- multi-strategy routing -----------------------------------------------
+    /// Add a registered strategy to the route table with `weight_bps`, or
+    /// update its weight. Admin only. Returns the table's total weight.
+    pub fn add_strategy(
+        env: Env,
+        caller: Address,
+        strategy_id: u64,
+        weight_bps: u32,
+    ) -> Result<u32, Error> {
+        routing::add_strategy(&env, caller, strategy_id, weight_bps)
+    }
+
+    /// Split `amount` across the routed strategies by weight.
+    pub fn route_deposit(env: Env, amount: i128) -> Result<Vec<RouteAllocation>, Error> {
+        routing::route_deposit(&env, amount)
+    }
+
+    pub fn get_routes(env: Env) -> Vec<StrategyRoute> {
+        routing::get_routes(&env)
+    }
+
+    // --- emergency strategy exit ----------------------------------------------
+    /// Flag a strategy for emergency exit. Admin only.
+    pub fn trigger_emergency_exit(
+        env: Env,
+        caller: Address,
+        strategy_id: u64,
+    ) -> Result<EmergencyExit, Error> {
+        emergency_exit::trigger_emergency_exit(&env, caller, strategy_id)
+    }
+
+    /// Pull funds out of a strategy flagged for emergency exit. Admin only.
+    pub fn complete_emergency_exit(
+        env: Env,
+        caller: Address,
+        strategy_id: u64,
+    ) -> Result<EmergencyExit, Error> {
+        emergency_exit::complete_emergency_exit(&env, caller, strategy_id)
+    }
+
+    pub fn get_emergency_exit(env: Env, strategy_id: u64) -> Result<EmergencyExit, Error> {
+        emergency_exit::get_emergency_exit(&env, strategy_id)
+    }
+
+    // --- yield reinvestment ---------------------------------------------------
+    /// Turn yield reinvestment on or off. Admin only.
+    pub fn set_reinvest(env: Env, caller: Address, enabled: bool) -> Result<(), Error> {
+        reinvest::set_reinvest(&env, caller, enabled)
+    }
+
+    /// Reinvest free idle funds into the active strategy. Admin only.
+    /// Returns the running total reinvested.
+    pub fn reinvest_yield(env: Env, caller: Address, amount: i128) -> Result<i128, Error> {
+        reinvest::reinvest_yield(&env, caller, amount)
+    }
+
+    pub fn is_reinvest_enabled(env: Env) -> bool {
+        reinvest::is_reinvest_enabled(&env)
+    }
+
+    pub fn total_reinvested(env: Env) -> i128 {
+        reinvest::total_reinvested(&env)
+    }
+
+    // --- performance tracking -------------------------------------------------
+    /// Record one period's yield/loss for a strategy. Admin only.
+    pub fn record_performance(
+        env: Env,
+        caller: Address,
+        strategy_id: u64,
+        principal: i128,
+        period_yield: i128,
+    ) -> Result<StrategyPerformance, Error> {
+        performance::record_performance(&env, caller, strategy_id, principal, period_yield)
+    }
+
+    /// Performance record of a strategy. Emits `performance_queried`.
+    pub fn get_performance(env: Env, strategy_id: u64) -> Result<StrategyPerformance, Error> {
+        performance::get_performance(&env, strategy_id)
     }
 }
