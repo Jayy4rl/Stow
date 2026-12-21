@@ -699,6 +699,26 @@ pub struct TieredRateConfig {
     pub lock_12mo_bonus_bps: u32,
 }
 
+/// A point-in-time snapshot of an owner's flexible-account balance.
+///
+/// Created by `take_snapshot` and read back by `get_snapshot`. Stores the
+/// balance as it stood at `taken_at` (ledger timestamp) so off-chain
+/// integrators and the owner can verify historical balances without an
+/// archive node query.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct BalanceSnapshot {
+    /// The account owner whose balance was captured.
+    pub owner: Address,
+    /// Balance in token stroops at the moment the snapshot was taken.
+    pub balance: i128,
+    /// Ledger timestamp (Unix seconds) when the snapshot was taken.
+    pub taken_at: u64,
+    /// Ledger sequence number when the snapshot was taken, for extra
+    /// on-chain verifiability.
+    pub ledger_sequence: u32,
+}
+
 /// Storage keys. One variant per logical record family.
 ///
 /// See `storage` module docs for the full storage model: durability
@@ -940,4 +960,20 @@ pub enum DataKey {
     /// Durability: persistent — one entry per owner. TTL: bumped on every
     /// read/write via `extend_persistent_ttl`.
     Inheritance(Address),
+
+    // --- Withdrawal address whitelist ---
+    /// The global list of addresses approved to receive withdrawals, stored
+    /// as a single `Vec<Address>`. Absent means the whitelist is empty.
+    ///
+    /// Durability: instance — a small, admin-managed singleton collection
+    /// (bounded by [`crate::withdraw_whitelist::MAX_WHITELIST_SIZE`]) read on
+    /// withdrawal checks. TTL: bumped alongside the rest of instance storage.
+    WithdrawWhitelist,
+
+    // --- Balance snapshot (#703) ---
+    /// Most recent `BalanceSnapshot` for an owner's flexible account.
+    ///
+    /// Durability: persistent — one entry per owner, keyed by address.
+    /// TTL: bumped on every read/write via `extend_persistent_ttl`.
+    Snapshot(Address),
 }

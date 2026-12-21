@@ -1,6 +1,6 @@
 //! Types, error codes and storage keys for the challenge contract.
 
-use soroban_sdk::{contracterror, contracttype, Address};
+use soroban_sdk::{contracterror, contracttype, Address, Vec};
 
 /// Contract error codes.
 ///
@@ -9,7 +9,7 @@ use soroban_sdk::{contracterror, contracttype, Address};
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum Error {
-    /// An amount was zero or negative.
+    /// An amount is invalid for the operation.
     InvalidAmount = 1,
     /// A challenge parameter is out of range (see [`ChallengeConfig`]).
     InvalidParameters = 2,
@@ -71,6 +71,8 @@ pub enum ChallengeStatus {
     Settling,
     /// Every participant has been settled; no funds remain.
     Closed,
+    /// Challenge has been archived by the creator; can be restored.
+    Archived,
 }
 
 /// Parameters for [`crate::ChallengeContract::create_challenge`].
@@ -147,8 +149,10 @@ pub struct Participant {
     /// Index of the last period with a deposit.
     pub last_period: u64,
     pub joined_at: u64,
+    /// Whether the participant was paid out — settled, or refunded on a
+    /// cancelled challenge.
     pub settled: bool,
-    /// Amount paid out on settlement.
+    /// Amount paid out on settlement (or on claiming a refund).
     pub payout: i128,
 }
 

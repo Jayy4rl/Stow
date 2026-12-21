@@ -4,8 +4,8 @@ use soroban_sdk::{Address, BytesN, Env};
 
 use crate::error::Error;
 use crate::events::{
-    EVENT_SCHEMA_VERSION, TOPIC_ADMIN_SET, TOPIC_EMERGENCY_MODE_SET, TOPIC_INIT, TOPIC_PAUSED,
-    TOPIC_UNPAUSED, TOPIC_UPGRADED, TOPIC_UPGRADE_PROPOSED,
+    EVENT_SCHEMA_VERSION, TOPIC_ADMIN_SET, TOPIC_EMERGENCY_MODE_SET, TOPIC_INIT, TOPIC_UPGRADED,
+    TOPIC_UPGRADE_PROPOSED,
 };
 use crate::storage::{self, extend_instance_ttl};
 use crate::types::{DataKey, UpgradeProposal};
@@ -74,55 +74,14 @@ pub fn set_admin(env: &Env, new_admin: Address) -> Result<(), Error> {
     Ok(())
 }
 
-/// Set the emergency-pause flag. Admin-only.
-///
-/// While paused, mutating entrypoints reject with `Error::Paused`; reads
-/// remain available. Emergency withdrawals (see `locked::emergency_withdraw`)
-/// are exempt from the pause guard so funds stay accessible during an
-/// incident. Emits a `paused` or `unpaused` event depending on the new value.
-pub fn set_paused(env: &Env, caller: Address, paused: bool) -> Result<(), Error> {
-    extend_instance_ttl(env);
-
-    let current_admin = admin(env)?;
-    caller.require_auth();
-    if caller != current_admin {
-        return Err(Error::Unauthorized);
-    }
-
-    env.storage().instance().set(&DataKey::Paused, &paused);
-
-    let topic = if paused { TOPIC_PAUSED } else { TOPIC_UNPAUSED };
-    env.events()
-        .publish((topic,), (caller, env.ledger().timestamp()));
-
-    Ok(())
-}
-
-/// Pause the vault. Admin-only. Equivalent to `set_paused(caller, true)`.
-pub fn pause(env: &Env, caller: Address) -> Result<(), Error> {
-    set_paused(env, caller, true)
-}
-
-/// Unpause the vault. Admin-only. Equivalent to `set_paused(caller, false)`.
-pub fn unpause(env: &Env, caller: Address) -> Result<(), Error> {
-    set_paused(env, caller, false)
-}
-
-/// Whether the contract is currently paused. Defaults to `false` if unset.
-pub fn is_paused(env: &Env) -> bool {
-    env.storage()
-        .instance()
-        .get(&DataKey::Paused)
-        .unwrap_or(false)
-}
-
-/// Guard for mutating entrypoints: returns `Error::Paused` while paused.
-pub fn require_not_paused(env: &Env) -> Result<(), Error> {
-    if is_paused(env) {
-        return Err(Error::Paused);
-    }
-    Ok(())
-}
+// --- Emergency pause -------------------------------------------------------
+//
+// The pause mechanism lives in `crate::pause`. Modules across the crate guard
+// their mutating entrypoints with `admin::require_not_paused`; re-export it
+// here so those call sites keep working while the implementation stays in one
+// dedicated module. The `SavingsVault` entrypoints call `crate::pause`
+// directly.
+pub use crate::pause::require_not_paused;
 
 /// The per-account deposit cap, in token stroops. `0` means unlimited.
 ///

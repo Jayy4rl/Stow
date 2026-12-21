@@ -23,6 +23,7 @@ mod challenge;
 mod collateral;
 mod conditional;
 mod delegation;
+mod dust;
 mod error;
 mod events;
 mod fees;
@@ -37,16 +38,19 @@ pub mod interest_tiers;
 mod limits;
 mod locked;
 mod multisig;
+mod pause;
 mod profit_share;
 mod recurring;
 pub mod rewards;
 mod rollover;
 mod roundup;
+mod snapshot;
 mod storage;
 mod timelock;
 mod types;
 pub mod upgrade;
 mod voting;
+mod withdraw_whitelist;
 
 #[cfg(test)]
 mod test;
@@ -64,11 +68,19 @@ mod collateral_test;
 #[path = "test/profit_share_test.rs"]
 mod profit_share_test;
 
+#[cfg(test)]
+#[path = "test/withdraw_whitelist_test.rs"]
+mod withdraw_whitelist_test;
+
+#[cfg(test)]
+#[path = "test/snapshot_test.rs"]
+mod snapshot_test;
+
 use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, Map, String, Vec};
 
 use crate::error::Error;
 use crate::types::{
-    Challenge, ChallengeKind, CompoundFrequency, Delegation, FlexibleAccount, Goal, Group,
+    BalanceSnapshot, Challenge, ChallengeKind, CompoundFrequency, Delegation, FlexibleAccount, Goal, Group,
     GroupLimits, GroupWithdrawalRequest, InheritancePlan, InsuranceClaimRecord, InterestAccount, LockedPlan,
     PermissionLevel, Proposal, QueuedAction, RecurringDeposit, RecurringFrequency, RewardState,
     RewardsConfig, RoundupConfig, RoundupLevel, TimelockAction, UpgradeProposal,
@@ -99,23 +111,23 @@ impl SavingsVault {
     /// Pause or unpause the vault. Admin-only. While paused, mutating
     /// entrypoints reject with `Error::Paused`; reads remain available.
     pub fn set_paused(env: Env, caller: Address, paused: bool) -> Result<(), Error> {
-        admin::set_paused(&env, caller, paused)
+        pause::set_paused(&env, caller, paused)
     }
 
     /// Pause the vault. Admin-only. Blocks deposits and withdrawals until
     /// `unpause` is called; emergency withdrawals remain available. Emits a
     /// `paused` event.
     pub fn pause(env: Env, caller: Address) -> Result<(), Error> {
-        admin::pause(&env, caller)
+        pause::pause(&env, caller)
     }
 
     /// Unpause the vault. Admin-only. Emits an `unpaused` event.
     pub fn unpause(env: Env, caller: Address) -> Result<(), Error> {
-        admin::unpause(&env, caller)
+        pause::unpause(&env, caller)
     }
 
     pub fn is_paused(env: Env) -> bool {
-        admin::is_paused(&env)
+        pause::is_paused(&env)
     }
 
     /// Per-account deposit cap, in token stroops. `0` means unlimited.
@@ -1169,5 +1181,65 @@ impl SavingsVault {
     /// Read the inheritance plan for `owner`.
     pub fn get_inheritance_plan(env: Env, owner: Address) -> Result<InheritancePlan, Error> {
         inheritance::get_plan(&env, owner)
+    }
+
+    // --- withdrawal address whitelist -------------------------------------
+
+    /// Add `address` to the withdrawal-address whitelist. Admin-only.
+    ///
+    /// Rejects a duplicate (`WhitelistEntryExists`) or an attempt to exceed
+    /// the maximum whitelist size (`WhitelistFull`). Emits
+    /// `WithdrawAddressAdded`.
+    pub fn add_withdraw_address(
+        env: Env,
+        caller: Address,
+        address: Address,
+    ) -> Result<(), Error> {
+        withdraw_whitelist::add_withdraw_address(&env, caller, address)
+    }
+
+    /// Remove `address` from the withdrawal-address whitelist. Admin-only.
+    ///
+    /// Rejects with `NotFound` if the address is not whitelisted. Emits
+    /// `WithdrawAddressRemoved`.
+    pub fn remove_withdraw_address(
+        env: Env,
+        caller: Address,
+        address: Address,
+    ) -> Result<(), Error> {
+        withdraw_whitelist::remove_withdraw_address(&env, caller, address)
+    }
+
+    /// The full withdrawal-address whitelist (empty if none configured).
+    pub fn withdraw_whitelist(env: Env) -> Vec<Address> {
+        withdraw_whitelist::get_withdraw_whitelist(&env)
+    }
+
+    /// Whether `address` is on the withdrawal-address whitelist.
+    pub fn is_withdraw_whitelisted(env: Env, address: Address) -> bool {
+        withdraw_whitelist::is_withdraw_whitelisted(&env, &address)
+    }
+
+    // --- balance snapshot (#703) ------------------------------------------
+
+    /// Capture the caller's current flexible-account balance as a snapshot.
+    ///
+    /// - `owner.require_auth()`. Only the account owner can take their own
+    ///   snapshot.
+    /// - Errors `NotFound` if the owner has no flexible account yet.
+    /// - Overwrites any previously stored snapshot for the same owner.
+    /// - Emits a `snapshot_taken` event.
+    pub fn take_snapshot(env: Env, owner: Address) -> Result<(), Error> {
+        snapshot::take_snapshot(&env, owner)
+    }
+
+    /// Return the most recent snapshot taken for `owner`.
+    ///
+    /// - No auth required — snapshots are public read.
+    /// - Errors `SnapshotNotFound` if `take_snapshot` has never been called
+    ///   for this owner.
+    /// - Emits a `snapshot_queried` event.
+    pub fn get_snapshot(env: Env, owner: Address) -> Result<BalanceSnapshot, Error> {
+        snapshot::get_snapshot(&env, owner)
     }
 }

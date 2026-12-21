@@ -44,6 +44,9 @@
 //! acts for. [`mint`] authorizes the caller (`minter` or `admin`), so an
 //! arbitrary user cannot mint boost NFTs to themselves.
 
+pub mod expiry;
+pub mod rarity;
+
 use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Env, Vec};
 
 // ---------------------------------------------------------------------------
@@ -131,6 +134,12 @@ pub enum Error {
     NotFound = 4,
     /// A `u64` counter would overflow.
     Overflow = 5,
+    /// Rarity level exceeds `rarity::MAX_RARITY`.
+    InvalidRarity = 6,
+    /// Boost expiry is not strictly in the future.
+    InvalidExpiry = 10,
+    /// No boost expiry has been set for the token.
+    ExpiryNotSet = 11,
 }
 
 // ---------------------------------------------------------------------------
@@ -425,6 +434,92 @@ impl BoostNft {
     /// Total number of tokens minted (the next id minus one).
     pub fn total_supply(env: Env) -> u64 {
         env.storage().instance().get(&DataKey::NextTokenId).unwrap_or(0)
+    }
+
+    /// Set the rarity level of `token_id`. Admin or minter only; `caller`
+    /// must authorize.
+    ///
+    /// Errors: `NotInitialized`, `Unauthorized`, `NotFound`, `InvalidRarity`.
+    pub fn set_rarity(env: Env, caller: Address, token_id: u64, level: u32) -> Result<(), Error> {
+        extend_instance_ttl(&env);
+        let admin = get_admin(&env).ok_or(Error::NotInitialized)?;
+        let minter = get_minter(&env).ok_or(Error::NotInitialized)?;
+        caller.require_auth();
+        if caller != minter && caller != admin {
+            return Err(Error::Unauthorized);
+        }
+        if !env.storage().persistent().has(&DataKey::Token(token_id)) {
+            return Err(Error::NotFound);
+        }
+        rarity::write_rarity(&env, token_id, level)?;
+        env.events().publish(
+            (rarity::TOPIC_RARITY_SET, token_id),
+            (level, env.ledger().timestamp()),
+        );
+        Ok(())
+    }
+
+    /// The rarity level of `token_id` (0 if never set). Emits `RarityQueried`.
+    ///
+    /// Errors: `NotFound` if the token does not exist.
+    pub fn get_rarity(env: Env, token_id: u64) -> Result<u32, Error> {
+        if !env.storage().persistent().has(&DataKey::Token(token_id)) {
+            return Err(Error::NotFound);
+        }
+        let level = rarity::read_rarity(&env, token_id);
+        env.events().publish(
+            (rarity::TOPIC_RARITY_QUERIED, token_id),
+            (level, env.ledger().timestamp()),
+        );
+        Ok(level)
+    }
+
+    /// Set the boost expiry (ledger timestamp) of `token_id`. Admin or minter
+    /// only; `caller` must authorize. Emits `BoostExpirySet`.
+    ///
+    /// Errors: `NotInitialized`, `Unauthorized`, `NotFound`, `InvalidExpiry`.
+    pub fn set_boost_expiry(
+        env: Env,
+        caller: Address,
+        token_id: u64,
+        expires_at: u64,
+    ) -> Result<(), Error> {
+        extend_instance_ttl(&env);
+        let admin = get_admin(&env).ok_or(Error::NotInitialized)?;
+        let minter = get_minter(&env).ok_or(Error::NotInitialized)?;
+        caller.require_auth();
+        if caller != minter && caller != admin {
+            return Err(Error::Unauthorized);
+        }
+        if !env.storage().persistent().has(&DataKey::Token(token_id)) {
+            return Err(Error::NotFound);
+        }
+        expiry::write_expiry(&env, token_id, expires_at)?;
+        env.events().publish(
+            (expiry::TOPIC_BOOST_EXPIRY_SET, token_id),
+            (expires_at, env.ledger().timestamp()),
+        );
+        Ok(())
+    }
+
+    /// Whether the boost of `token_id` has expired. Emits `BoostExpired` when
+    /// it has.
+    ///
+    /// Errors: `NotFound`, `ExpiryNotSet`.
+    pub fn check_boost_expiry(env: Env, token_id: u64) -> Result<bool, Error> {
+        if !env.storage().persistent().has(&DataKey::Token(token_id)) {
+            return Err(Error::NotFound);
+        }
+        let expires_at = expiry::read_expiry(&env, token_id).ok_or(Error::ExpiryNotSet)?;
+        let now = env.ledger().timestamp();
+        let expired = now >= expires_at;
+        if expired {
+            env.events().publish(
+                (expiry::TOPIC_BOOST_EXPIRED, token_id),
+                (expires_at, now),
+            );
+        }
+        Ok(expired)
     }
 }
 

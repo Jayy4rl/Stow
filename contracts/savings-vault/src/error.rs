@@ -166,4 +166,15 @@ pub enum Error {
     NotRegisteredLender = 155,
     VaultAlreadyBacking = 156,
     NoRollbackAvailable = 160,
+
+    // --- Withdrawal address whitelist ---
+    /// The withdrawal-address whitelist is at its maximum size; remove an
+    /// entry before adding another.
+    WhitelistFull = 157,
+    /// The address is already present in the withdrawal-address whitelist.
+    WhitelistEntryExists = 158,
+
+    // --- Balance snapshot (#703) ---
+    /// No balance snapshot has been taken for this owner yet.
+    SnapshotNotFound = 161,
 }

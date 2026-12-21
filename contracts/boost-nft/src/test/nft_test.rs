@@ -357,3 +357,152 @@ fn token_unknown_rejected() {
     let result = client.try_token(&999);
     assert!(matches!(result, Err(Ok(Error::NotFound))));
 }
+
+// ---------------------------------------------------------------------------
+// ownership invariants (groundwork for lock period, #795)
+// ---------------------------------------------------------------------------
+
+/// Once a token has been transferred away, its previous owner loses all
+/// control over it: a second transfer attempt by the old owner is rejected and
+/// the new owner can still move the token. Any owner-gated action built on
+/// top of `owner_of` (such as locking a token) depends on this invariant.
+#[test]
+fn transfer_by_previous_owner_rejected_after_transfer() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let minter = Address::generate(&env);
+    let client = init(&env, &admin, &minter);
+
+    let original = Address::generate(&env);
+    let new_owner = Address::generate(&env);
+    let token_id = client.mint(&minter, &original, &Tier::Silver, &100_000_000);
+
+    client.transfer(&original, &new_owner, &token_id);
+
+    // The previous owner can no longer move the token.
+    let result = client.try_transfer(&original, &Address::generate(&env), &token_id);
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+    assert_eq!(client.owner_of(&token_id), new_owner);
+    assert_eq!(client.tokens_of(&original), ids(&env, &[]));
+
+    // The current owner still can, e.g. sending it back.
+    client.transfer(&new_owner, &original, &token_id);
+    assert_eq!(client.owner_of(&token_id), original);
+    assert_eq!(client.tokens_of(&new_owner), ids(&env, &[]));
+    assert_eq!(client.tokens_of(&original), ids(&env, &[token_id]));
+}
+
+// ---------------------------------------------------------------------------
+// holder boost entitlement (groundwork for reward claim, #796)
+// ---------------------------------------------------------------------------
+
+/// Sum the tier boosts of every token `owner` currently holds, the same way
+/// an off-chain integrator (or a future reward accrual) would derive a
+/// holder's entitlement from this contract's public queries.
+fn held_boost_bps(client: &BoostNftClient, owner: &Address) -> u32 {
+    client
+        .tokens_of(owner)
+        .iter()
+        .map(|id| client.tier_of(&id).boost_bps())
+        .sum()
+}
+
+/// Boosts stack across every token a holder owns and move with the token on
+/// transfer, so a holder's entitlement is always derived from current
+/// holdings rather than from who originally earned the token.
+#[test]
+fn held_boost_stacks_and_follows_transfers() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let minter = Address::generate(&env);
+    let client = init(&env, &admin, &minter);
+
+    let holder = Address::generate(&env);
+    let other = Address::generate(&env);
+    client.mint(&minter, &holder, &Tier::Bronze, &10_000_000);
+    client.mint(&minter, &holder, &Tier::Silver, &100_000_000);
+    let gold = client.mint(&minter, &holder, &Tier::Gold, &1_000_000_000);
+
+    // 50 + 150 + 300
+    assert_eq!(held_boost_bps(&client, &holder), 500);
+    assert_eq!(held_boost_bps(&client, &other), 0);
+
+    client.transfer(&holder, &other, &gold);
+
+    assert_eq!(held_boost_bps(&client, &holder), 200);
+    assert_eq!(held_boost_bps(&client, &other), 300);
+}
+
+// ---------------------------------------------------------------------------
+// supply tracking (#797)
+// ---------------------------------------------------------------------------
+
+/// `total_supply` counts tokens ever minted: it reads 0 before
+/// initialization, is not incremented by rejected mints, and is unchanged by
+/// transfers (which move tokens but never create or destroy them).
+#[test]
+fn total_supply_tracks_mints_only() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let client = setup(&env);
+    assert_eq!(client.total_supply(), 0);
+
+    let admin = Address::generate(&env);
+    let minter = Address::generate(&env);
+    client.initialize(&admin, &minter);
+    assert_eq!(client.total_supply(), 0);
+
+    let a = Address::generate(&env);
+    let b = Address::generate(&env);
+    let id1 = client.mint(&minter, &a, &Tier::Bronze, &10_000_000);
+    client.mint(&admin, &b, &Tier::Gold, &1_000_000_000);
+    assert_eq!(client.total_supply(), 2);
+
+    // A rejected mint does not consume an id or change the supply.
+    let attacker = Address::generate(&env);
+    let result = client.try_mint(&attacker, &attacker, &Tier::Gold, &1_000_000_000);
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+    assert_eq!(client.total_supply(), 2);
+
+    // Transfers leave the supply untouched.
+    client.transfer(&a, &b, &id1);
+    assert_eq!(client.total_supply(), 2);
+    assert_eq!(client.balance_of(&a) + client.balance_of(&b), 2);
+
+    // The next mint continues from the supply counter.
+    let id3 = client.mint(&minter, &a, &Tier::Silver, &100_000_000);
+    assert_eq!(id3, 3);
+    assert_eq!(client.total_supply(), 3);
+}
+
+// ---------------------------------------------------------------------------
+// unknown-token lookups (groundwork for marketplace listing, #798)
+// ---------------------------------------------------------------------------
+
+/// Every per-token query rejects an id that was never minted with
+/// `NotFound`, including id 0 (ids start at 1) and the id one past the
+/// current supply. A marketplace listing must be able to rely on these
+/// lookups to refuse listing tokens that do not exist.
+#[test]
+fn per_token_queries_reject_unknown_ids() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let minter = Address::generate(&env);
+    let client = init(&env, &admin, &minter);
+
+    let owner = Address::generate(&env);
+    let minted = client.mint(&minter, &owner, &Tier::Bronze, &10_000_000);
+
+    for unknown in [0u64, minted + 1, u64::MAX] {
+        assert_eq!(client.try_owner_of(&unknown), Err(Ok(Error::NotFound)));
+        assert_eq!(client.try_tier_of(&unknown), Err(Ok(Error::NotFound)));
+        assert_eq!(client.try_token(&unknown).err(), Some(Ok(Error::NotFound)));
+    }
+
+    // The minted token is still resolvable.
+    assert_eq!(client.owner_of(&minted), owner);
+}
