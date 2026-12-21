@@ -32,6 +32,12 @@ pub enum Error {
     Paused = 15,
     /// The proposed admin is invalid (it is already the current admin).
     InvalidAdmin = 16,
+    /// The risk tier is outside `1..=risk_tier::MAX_RISK_TIER`.
+    InvalidRiskTier = 17,
+    /// `pause_adapter` was called while the adapter is already paused.
+    AdapterAlreadyPaused = 18,
+    /// `unpause_adapter` was called while the adapter is not paused.
+    AdapterNotPaused = 19,
 
     // --- strategy ---
     /// The referenced strategy is not registered.
@@ -45,12 +51,26 @@ pub enum Error {
     StrategyAlreadyActive = 23,
     /// The per-strategy deposit cap would be exceeded.
     StrategyCapExceeded = 24,
+    /// The strategy address is already whitelisted.
+    StrategyAlreadyWhitelisted = 25,
+    /// The strategy address is not whitelisted.
+    StrategyNotWhitelisted = 26,
+    /// The whitelist already holds
+    /// `strategy_whitelist::MAX_WHITELISTED_STRATEGIES` entries.
+    WhitelistFull = 27,
+    /// The strategy address is invalid (e.g. the adapter itself).
+    InvalidStrategy = 28,
 
     // --- withdrawal queue ---
     /// The withdrawal cooldown period has not yet elapsed.
     CooldownNotElapsed = 30,
     /// The withdrawal request has already been claimed or cancelled.
     WithdrawAlreadyResolved = 31,
+    /// The withdrawal queue already holds
+    /// `withdraw_queue::MAX_QUEUE_LENGTH` unprocessed entries.
+    WithdrawQueueFull = 32,
+    /// There are no queued withdrawals to process.
+    WithdrawQueueEmpty = 33,
 
     // --- fees ---
     /// The provided fee (basis points) exceeds the allowed maximum.
