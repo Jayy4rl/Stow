@@ -45,6 +45,8 @@ pub enum Error {
     StrategyAlreadyActive = 23,
     /// The per-strategy deposit cap would be exceeded.
     StrategyCapExceeded = 24,
+    /// The provided risk tier is outside `1..=MAX_RISK_TIER`.
+    InvalidRiskTier = 25,
 
     // --- withdrawal queue ---
     /// The withdrawal cooldown period has not yet elapsed.
@@ -57,11 +59,21 @@ pub enum Error {
     FeeTooHigh = 40,
     /// There are no accrued fees available to withdraw.
     NoFeesAccrued = 41,
+    /// The provided adapter fee (basis points per year) exceeds
+    /// `MAX_ADAPTER_FEE_BPS`.
+    AdapterFeeTooHigh = 42,
 
     // --- harvest ---
     /// `harvest` was called before the minimum interval since the last
     /// harvest has elapsed.
     HarvestTooSoon = 50,
+    /// The scheduled harvest time is not in the future, or is further out
+    /// than `MAX_HARVEST_SCHEDULE_DELAY`.
+    InvalidHarvestSchedule = 51,
+    /// There is no pending scheduled harvest to execute.
+    HarvestNotScheduled = 52,
+    /// The scheduled harvest time has not been reached yet.
+    HarvestNotDue = 53,
 
     // --- cross-contract calls ---
     /// A cross-contract call to the active strategy failed (the strategy
@@ -75,4 +87,17 @@ pub enum Error {
     /// A batch operation exceeded the maximum allowed number of items
     /// (`MAX_BATCH_SIZE`).
     BatchTooLarge = 62,
+
+    // --- allocation ---
+    /// The allocation is empty, too long, references a deregistered or
+    /// duplicate strategy, or contains a zero weight.
+    InvalidAllocation = 70,
+    /// Allocation weights do not sum to exactly 10_000 bps.
+    AllocationWeightsMismatch = 71,
+
+    // --- slippage ---
+    /// The provided max slippage (basis points) exceeds `MAX_SLIPPAGE_BPS`.
+    SlippageTooHigh = 80,
+    /// The observed slippage is above the configured maximum.
+    SlippageExceeded = 81,
 }

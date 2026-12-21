@@ -14,7 +14,11 @@
 //! the circuit breaker, deposit forwarding, claim-side liquidity, and
 //! strategy migration tests.
 
+mod adapter_fee_test;
 mod admin_test;
+mod allocation_test;
+mod harvest_schedule_test;
+mod slippage_test;
 
 use soroban_sdk::testutils::{
     Address as _, Events as _, Ledger, LedgerInfo, MockAuth, MockAuthInvoke,

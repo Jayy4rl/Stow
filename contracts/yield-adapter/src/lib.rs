@@ -26,16 +26,24 @@
 //! - [`harvest`] — report strategy yield/loss, apply performance fee
 //! - [`fees`] — sweep accrued performance fees to the treasury
 //! - [`circuit_breaker`] — emergency pull of funds out of the strategy
+//! - [`allocation`] — strategy allocation weights
+//! - [`harvest_schedule`] — schedule / execute a future harvest
+//! - [`slippage`] — max-slippage configuration and checks
+//! - [`adapter_fee`] — annualized adapter fee accrual and collection
 
 mod accounting;
+mod adapter_fee;
 mod admin;
+mod allocation;
 mod circuit_breaker;
 mod deposit;
 mod error;
 mod events;
 mod fees;
 mod harvest;
+mod harvest_schedule;
 mod risk_tier;
+mod slippage;
 mod storage;
 mod strategy;
 mod types;
@@ -48,7 +56,10 @@ mod test;
 
 use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, String, Vec};
 
+use crate::adapter_fee::AdapterFeeState;
+use crate::allocation::StrategyAllocation;
 use crate::error::Error;
+use crate::harvest_schedule::HarvestSchedule;
 use crate::types::{Position, StrategyInfo, WithdrawRequest};
 
 #[contract]
@@ -172,6 +183,21 @@ impl YieldAdapter {
         risk_tier::get_risk_tier(&env, strategy_id)
     }
 
+    /// Replace the strategy allocation weights. Admin only. Weights are in
+    /// bps and must sum to 10_000. Emits `allocation_set`.
+    pub fn set_allocation(
+        env: Env,
+        caller: Address,
+        allocations: Vec<StrategyAllocation>,
+    ) -> Result<(), Error> {
+        allocation::set_allocation(&env, caller, allocations)
+    }
+
+    /// Current strategy allocation (empty if unset). Emits `allocation_queried`.
+    pub fn get_allocation(env: Env) -> Vec<StrategyAllocation> {
+        allocation::get_allocation(&env)
+    }
+
     pub fn get_strategy(env: Env, strategy_id: u64) -> Result<StrategyInfo, Error> {
         strategy::get_strategy(&env, strategy_id)
     }
@@ -245,6 +271,36 @@ impl YieldAdapter {
         harvest::harvest(&env, caller)
     }
 
+    /// Schedule the next harvest for `execute_after` (ledger timestamp).
+    /// Admin only. Emits `harvest_scheduled`.
+    pub fn schedule_harvest(env: Env, caller: Address, execute_after: u64) -> Result<(), Error> {
+        harvest_schedule::schedule_harvest(&env, caller, execute_after)
+    }
+
+    /// Run the pending scheduled harvest once it is due. Emits
+    /// `harvest_executed`; returns the harvest delta.
+    pub fn execute_harvest(env: Env, caller: Address) -> Result<i128, Error> {
+        harvest_schedule::execute_harvest(&env, caller)
+    }
+
+    /// The current (pending or last executed) harvest schedule, if any.
+    pub fn get_harvest_schedule(env: Env) -> Option<HarvestSchedule> {
+        harvest_schedule::get_harvest_schedule(&env)
+    }
+
+    // --- slippage ----------------------------------------------------------------
+    /// Set the max tolerated slippage in bps. Admin only. Emits
+    /// `max_slippage_set`.
+    pub fn set_max_slippage(env: Env, caller: Address, bps: u32) -> Result<(), Error> {
+        slippage::set_max_slippage(&env, caller, bps)
+    }
+
+    /// Slippage (bps) of receiving `actual` against `expected`; errors
+    /// `SlippageExceeded` above the configured max. Emits `slippage_checked`.
+    pub fn check_slippage(env: Env, expected: i128, actual: i128) -> Result<u32, Error> {
+        slippage::check_slippage(&env, expected, actual)
+    }
+
     // --- fees ------------------------------------------------------------------
     pub fn fees_accrued(env: Env) -> i128 {
         fees::fees_accrued(&env)
@@ -252,6 +308,23 @@ impl YieldAdapter {
 
     pub fn withdraw_fees(env: Env, caller: Address) -> Result<i128, Error> {
         fees::withdraw_fees(&env, caller)
+    }
+
+    /// Set the annualized adapter fee in bps. Admin only. Emits
+    /// `adapter_fee_set`.
+    pub fn set_adapter_fee(env: Env, caller: Address, bps: u32) -> Result<(), Error> {
+        adapter_fee::set_adapter_fee(&env, caller, bps)
+    }
+
+    /// Sweep the accrued adapter fee to the treasury. Admin only. Emits
+    /// `adapter_fee_collected`; returns the amount paid.
+    pub fn collect_adapter_fee(env: Env, caller: Address) -> Result<i128, Error> {
+        adapter_fee::collect_adapter_fee(&env, caller)
+    }
+
+    /// Adapter fee configuration and accrual state, if ever configured.
+    pub fn get_adapter_fee(env: Env) -> Option<AdapterFeeState> {
+        adapter_fee::get_adapter_fee(&env)
     }
 
     // --- circuit breaker -------------------------------------------------------
