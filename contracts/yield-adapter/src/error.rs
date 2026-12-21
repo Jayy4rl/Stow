@@ -77,11 +77,21 @@ pub enum Error {
     FeeTooHigh = 40,
     /// There are no accrued fees available to withdraw.
     NoFeesAccrued = 41,
+    /// The provided adapter fee (basis points per year) exceeds
+    /// `MAX_ADAPTER_FEE_BPS`.
+    AdapterFeeTooHigh = 42,
 
     // --- harvest ---
     /// `harvest` was called before the minimum interval since the last
     /// harvest has elapsed.
     HarvestTooSoon = 50,
+    /// The scheduled harvest time is not in the future, or is further out
+    /// than `MAX_HARVEST_SCHEDULE_DELAY`.
+    InvalidHarvestSchedule = 51,
+    /// There is no pending scheduled harvest to execute.
+    HarvestNotScheduled = 52,
+    /// The scheduled harvest time has not been reached yet.
+    HarvestNotDue = 53,
 
     // --- cross-contract calls ---
     /// A cross-contract call to the active strategy failed (the strategy

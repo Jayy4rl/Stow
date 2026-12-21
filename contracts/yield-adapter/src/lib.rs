@@ -32,7 +32,9 @@
 //! - [`withdraw_queue`] — FIFO yield withdrawal queue
 
 mod accounting;
+mod adapter_fee;
 mod admin;
+mod allocation;
 mod circuit_breaker;
 mod deposit;
 mod emergency_exit;
@@ -351,6 +353,23 @@ impl YieldAdapter {
 
     pub fn withdraw_fees(env: Env, caller: Address) -> Result<i128, Error> {
         fees::withdraw_fees(&env, caller)
+    }
+
+    /// Set the annualized adapter fee in bps. Admin only. Emits
+    /// `adapter_fee_set`.
+    pub fn set_adapter_fee(env: Env, caller: Address, bps: u32) -> Result<(), Error> {
+        adapter_fee::set_adapter_fee(&env, caller, bps)
+    }
+
+    /// Sweep the accrued adapter fee to the treasury. Admin only. Emits
+    /// `adapter_fee_collected`; returns the amount paid.
+    pub fn collect_adapter_fee(env: Env, caller: Address) -> Result<i128, Error> {
+        adapter_fee::collect_adapter_fee(&env, caller)
+    }
+
+    /// Adapter fee configuration and accrual state, if ever configured.
+    pub fn get_adapter_fee(env: Env) -> Option<AdapterFeeState> {
+        adapter_fee::get_adapter_fee(&env)
     }
 
     // --- circuit breaker -------------------------------------------------------

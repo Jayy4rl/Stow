@@ -14,6 +14,7 @@
 //! the circuit breaker, deposit forwarding, claim-side liquidity, and
 //! strategy migration tests.
 
+mod adapter_fee_test;
 mod admin_test;
 mod min_harvest_test;
 mod pause_test;
