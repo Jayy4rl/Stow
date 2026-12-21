@@ -26,6 +26,10 @@
 //! - [`harvest`] — report strategy yield/loss, apply performance fee
 //! - [`fees`] — sweep accrued performance fees to the treasury
 //! - [`circuit_breaker`] — emergency pull of funds out of the strategy
+//! - [`pause`] — adapter pause switch
+//! - [`min_harvest`] — minimum harvest threshold
+//! - [`strategy_whitelist`] — strategy address allow-list
+//! - [`withdraw_queue`] — FIFO yield withdrawal queue
 
 mod accounting;
 mod admin;
@@ -35,11 +39,15 @@ mod error;
 mod events;
 mod fees;
 mod harvest;
+mod min_harvest;
+mod pause;
 mod risk_tier;
 mod storage;
 mod strategy;
+mod strategy_whitelist;
 mod types;
 mod withdraw;
+mod withdraw_queue;
 
 #[cfg(test)]
 mod mock_strategy;
@@ -49,7 +57,9 @@ mod test;
 use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, String, Vec};
 
 use crate::error::Error;
+use crate::pause::AdapterPauseState;
 use crate::types::{Position, StrategyInfo, WithdrawRequest};
+use crate::withdraw_queue::QueuedWithdrawal;
 
 #[contract]
 pub struct YieldAdapter;
@@ -114,6 +124,26 @@ impl YieldAdapter {
         admin::is_paused(&env)
     }
 
+    /// Engage the adapter pause switch. Admin only. Emits `adapter_paused`.
+    pub fn pause_adapter(env: Env, caller: Address) -> Result<(), Error> {
+        pause::pause_adapter(&env, caller)
+    }
+
+    /// Release the adapter pause switch. Admin only. Emits `adapter_unpaused`.
+    pub fn unpause_adapter(env: Env, caller: Address) -> Result<(), Error> {
+        pause::unpause_adapter(&env, caller)
+    }
+
+    /// Whether the adapter pause switch is engaged.
+    pub fn is_adapter_paused(env: Env) -> bool {
+        pause::is_adapter_paused(&env)
+    }
+
+    /// Full adapter pause state (who paused it and when).
+    pub fn adapter_pause_state(env: Env) -> AdapterPauseState {
+        pause::pause_state(&env)
+    }
+
     pub fn withdraw_cooldown(env: Env) -> u64 {
         admin::withdraw_cooldown(&env)
     }
@@ -172,6 +202,32 @@ impl YieldAdapter {
         risk_tier::get_risk_tier(&env, strategy_id)
     }
 
+    /// Add a strategy address to the whitelist. Admin only.
+    /// Emits `strategy_whitelisted`.
+    pub fn whitelist_strategy(env: Env, caller: Address, strategy: Address) -> Result<(), Error> {
+        strategy_whitelist::whitelist_strategy(&env, caller, strategy)
+    }
+
+    /// Remove a strategy address from the whitelist. Admin only.
+    /// Emits `strategy_unwhitelisted`.
+    pub fn unwhitelist_strategy(
+        env: Env,
+        caller: Address,
+        strategy: Address,
+    ) -> Result<(), Error> {
+        strategy_whitelist::unwhitelist_strategy(&env, caller, strategy)
+    }
+
+    /// Whether a strategy address is whitelisted.
+    pub fn is_strategy_whitelisted(env: Env, strategy: Address) -> bool {
+        strategy_whitelist::is_strategy_whitelisted(&env, &strategy)
+    }
+
+    /// Number of whitelisted strategy addresses.
+    pub fn whitelisted_strategy_count(env: Env) -> u32 {
+        strategy_whitelist::whitelisted_strategy_count(&env)
+    }
+
     pub fn get_strategy(env: Env, strategy_id: u64) -> Result<StrategyInfo, Error> {
         strategy::get_strategy(&env, strategy_id)
     }
@@ -227,6 +283,30 @@ impl YieldAdapter {
         withdraw::get_withdraw_request(&env, request_id)
     }
 
+    /// Queue a withdrawal of `shares` for FIFO processing.
+    /// Emits `withdrawal_queued`.
+    pub fn queue_withdrawal(env: Env, owner: Address, shares: i128) -> Result<u64, Error> {
+        withdraw_queue::queue_withdrawal(&env, owner, shares)
+    }
+
+    /// Process up to `max_items` queued withdrawals. Admin only.
+    /// Emits `withdrawal_queue_processed`.
+    pub fn process_withdrawal_queue(
+        env: Env,
+        caller: Address,
+        max_items: u32,
+    ) -> Result<u32, Error> {
+        withdraw_queue::process_withdrawal_queue(&env, caller, max_items)
+    }
+
+    pub fn get_queued_withdrawal(env: Env, queue_id: u64) -> Result<QueuedWithdrawal, Error> {
+        withdraw_queue::get_queued_withdrawal(&env, queue_id)
+    }
+
+    pub fn withdrawal_queue_length(env: Env) -> u64 {
+        withdraw_queue::withdrawal_queue_length(&env)
+    }
+
     // --- accounting ----------------------------------------------------------
     pub fn total_assets(env: Env) -> i128 {
         accounting::total_assets(&env)
@@ -243,6 +323,22 @@ impl YieldAdapter {
     // --- harvest -------------------------------------------------------------
     pub fn harvest(env: Env, caller: Address) -> Result<i128, Error> {
         harvest::harvest(&env, caller)
+    }
+
+    /// Set the minimum harvestable yield (stroops; `0` disables). Admin only.
+    /// Emits `min_harvest_set`.
+    pub fn set_min_harvest(env: Env, caller: Address, threshold: i128) -> Result<(), Error> {
+        min_harvest::set_min_harvest(&env, caller, threshold)
+    }
+
+    /// Whether `amount` of pending yield meets the minimum harvest threshold.
+    /// Emits `min_harvest_checked`.
+    pub fn check_min_harvest(env: Env, amount: i128) -> Result<bool, Error> {
+        min_harvest::check_min_harvest(&env, amount)
+    }
+
+    pub fn min_harvest(env: Env) -> i128 {
+        min_harvest::min_harvest(&env)
     }
 
     // --- fees ------------------------------------------------------------------
