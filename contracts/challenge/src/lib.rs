@@ -28,53 +28,8 @@
 //!
 //! If nobody succeeds, or fewer than `min_participants` joined, no penalty is
 //! taken and everyone gets their stake and savings back.
-//!
-//! # Reward pool split
-//!
-//! The creator can earmark the prize pool for chosen recipients instead of
-//! the winners: [`ChallengeContract::configure_split`] records a share list
-//! (basis points summing to 10 000) in persistent storage, and while it is in
-//! force settlement returns stakes and savings only, reserving the pool.
-//! [`ChallengeContract::distribute_rewards`] then pays the whole remaining
-//! pool to the recipients after the deadline. Both entrypoints emit their
-//! `SplitConfigured` and `RewardsDistributed` events.
-//!
-//! # Cancellation refund
-//!
-//! A challenge that will not run can be wound down instead of settled:
-//! [`ChallengeContract::cancel_challenge`] (creator-only, before the
-//! deadline) stores a [`crate::ChallengeRefund`] record in persistent
-//! storage, freezes the challenge and emits `ChallengeCancelled`.
-//! [`ChallengeContract::claim_refund`] then pays each participant their
-//! stake and savings back, advancing and finally completing the refund
-//! state, and emits `RefundClaimed` per claim.
-//!
-//! # Join deadline
-//!
-//! The creator can close joins earlier than the challenge deadline:
-//! [`ChallengeContract::set_join_deadline`] records a timestamp inside the
-//! join window in persistent storage, and [`ChallengeContract::check_deadline`]
-//! reads the deadline back, completing (enforcing) it the first time it is
-//! observed at or past its timestamp. While a join deadline is in force,
-//! [`ChallengeContract::join`] rejects new participants after it even though
-//! deposits stay open until the challenge's own deadline. The entrypoints emit
-//! `DeadlineSet` and `DeadlineEnforced`.
-//!
-//! # Progress milestones
-//!
-//! A participant can pin a checkpoint on their own savings:
-//! [`ChallengeContract::add_milestone`] records a stroop target in persistent
-//! storage while the challenge is still live, and
-//! [`ChallengeContract::complete_milestone`] reads the milestone back,
-//! completing it the first time it is observed with the participant's savings
-//! at or past that target. Milestones never move funds, so payouts, reward
-//! splits and refunds are untouched. The entrypoints emit `MilestoneAdded`
-//! and `MilestoneCompleted`.
 
-mod cancel_refund;
-mod deadline;
-mod milestones;
-mod reward_split;
+mod archive;
 mod types;
 mod winner;
 
@@ -87,16 +42,10 @@ mod cancel_refund_test;
 mod challenge_test;
 
 #[cfg(test)]
-#[path = "test/deadline_test.rs"]
-mod deadline_test;
+#[path = "test/archive_test.rs"]
+mod archive_test;
 
-#[cfg(test)]
-#[path = "test/milestones_test.rs"]
-mod milestones_test;
-
-#[cfg(test)]
-#[path = "test/reward_split_test.rs"]
-mod reward_split_test;
+use soroban_sdk::{contract, contractimpl, symbol_short, token, Address, Env, Vec};
 
 #[cfg(test)]
 #[path = "test/referral_test.rs"]
@@ -707,77 +656,35 @@ impl ChallengeContract {
         is_successful(&challenge.config, &p)
     }
 
-    // ── Referral entries (#732) ────────────────────────────────────────────
+    /// Archive a closed challenge. Only the creator can archive.
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`] if the challenge does not exist.
+    /// - [`Error::CannotArchive`] if the challenge is not Closed or caller is not the creator.
+    /// - [`Error::AlreadyArchived`] if the challenge is already archived.
+    pub fn archive_challenge(env: Env, challenge_id: u64, caller: Address) -> Result<(), Error> {
+        archive::archive_challenge_internal(&env, challenge_id, &caller)?;
 
-    /// Register a referral entry for a challenge.
-    pub fn register_referral(
-        env: Env,
-        referrer: Address,
-        challenge_id: u64,
-        referee: Address,
-        bonus: i128,
-    ) -> Result<ReferralEntry, Error> {
-        extend_instance_ttl(&env);
-        referral::register_referral(&env, referrer, challenge_id, referee, bonus)
+        env.events().publish(
+            (symbol_short!("challenge"), symbol_short!("archived")),
+            (challenge_id, caller),
+        );
+        Ok(())
     }
 
-    /// Credit a registered referral bonus.
-    pub fn credit_referral(
-        env: Env,
-        caller: Address,
-        challenge_id: u64,
-        referee: Address,
-    ) -> Result<ReferralEntry, Error> {
-        extend_instance_ttl(&env);
-        referral::credit_referral(&env, caller, challenge_id, referee)
-    }
+    /// Restore an archived challenge. Only the creator can restore.
+    ///
+    /// # Errors
+    /// - [`Error::NotFound`] if the challenge does not exist.
+    /// - [`Error::CannotRestore`] if the challenge is not Archived or caller is not the creator.
+    pub fn restore_challenge(env: Env, challenge_id: u64, caller: Address) -> Result<(), Error> {
+        archive::restore_challenge_internal(&env, challenge_id, &caller)?;
 
-    // ── Recurring schedule (#730) ──────────────────────────────────────────
-
-    /// Configure a recurring schedule for a challenge.
-    pub fn set_recurrence(
-        env: Env,
-        caller: Address,
-        challenge_id: u64,
-        interval_seconds: u64,
-        max_rounds: u32,
-    ) -> Result<RecurrenceSchedule, Error> {
-        extend_instance_ttl(&env);
-        recurring::set_recurrence(&env, caller, challenge_id, interval_seconds, max_rounds)
-    }
-
-    /// Trigger the next round of a recurring challenge.
-    pub fn trigger_next_round(
-        env: Env,
-        caller: Address,
-        challenge_id: u64,
-    ) -> Result<RecurrenceSchedule, Error> {
-        extend_instance_ttl(&env);
-        recurring::trigger_next_round(&env, caller, challenge_id)
-    }
-
-    // ── Dispute resolution (#728) ──────────────────────────────────────────
-
-    /// Raise a dispute for a challenge.
-    pub fn raise_dispute(
-        env: Env,
-        caller: Address,
-        challenge_id: u64,
-        reason: String,
-    ) -> Result<Dispute, Error> {
-        extend_instance_ttl(&env);
-        disputes::raise_dispute(&env, caller, challenge_id, reason)
-    }
-
-    /// Resolve an open dispute for a challenge.
-    pub fn resolve_dispute(
-        env: Env,
-        caller: Address,
-        challenge_id: u64,
-        upheld: bool,
-    ) -> Result<Dispute, Error> {
-        extend_instance_ttl(&env);
-        disputes::resolve_dispute(&env, caller, challenge_id, upheld)
+        env.events().publish(
+            (symbol_short!("challenge"), symbol_short!("restored")),
+            (challenge_id, caller),
+        );
+        Ok(())
     }
 }
 
@@ -845,13 +752,13 @@ fn finalize(env: &Env, challenge: &mut Challenge) -> Result<(), Error> {
     Ok(())
 }
 
-fn extend_instance_ttl(env: &Env) {
+pub(crate) fn extend_instance_ttl(env: &Env) {
     env.storage()
         .instance()
         .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
 }
 
-fn bump(env: &Env, key: &DataKey) {
+pub(crate) fn bump(env: &Env, key: &DataKey) {
     env.storage().persistent().extend_ttl(
         key,
         PERSISTENT_LIFETIME_THRESHOLD,
@@ -891,7 +798,7 @@ fn save_participants(env: &Env, challenge_id: u64, list: &Vec<Address>) {
     bump(env, &key);
 }
 
-fn load_challenge(env: &Env, challenge_id: u64) -> Result<Challenge, Error> {
+pub(crate) fn load_challenge(env: &Env, challenge_id: u64) -> Result<Challenge, Error> {
     let key = DataKey::Challenge(challenge_id);
     let challenge = env
         .storage()
@@ -902,7 +809,7 @@ fn load_challenge(env: &Env, challenge_id: u64) -> Result<Challenge, Error> {
     Ok(challenge)
 }
 
-fn save_challenge(env: &Env, challenge: &Challenge) {
+pub(crate) fn save_challenge(env: &Env, challenge: &Challenge) {
     let key = DataKey::Challenge(challenge.id);
     env.storage().persistent().set(&key, challenge);
     bump(env, &key);

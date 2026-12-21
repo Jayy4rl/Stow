@@ -31,31 +31,12 @@ pub enum Error {
     AlreadySettled = 10,
     /// An arithmetic operation overflowed.
     Overflow = 11,
-    /// The caller is not allowed to perform this action.
-    Unauthorized = 12,
-    /// A reward-split share list is malformed (see
-    /// [`crate::reward_split::validate`]).
-    InvalidSplit = 13,
-    /// No reward split has been configured for the challenge.
-    SplitNotConfigured = 14,
-    /// The reward split was already distributed.
-    SplitAlreadyDistributed = 15,
-    /// The challenge is fully settled; its reward pool is gone.
-    ChallengeClosed = 16,
-    /// The join deadline has already taken effect; it can no longer be set.
-    DeadlineAlreadyEnforced = 17,
-    /// No join deadline has been configured for the challenge.
-    DeadlineNotSet = 18,
-    /// The challenge was already cancelled; there is nothing left to cancel.
-    ChallengeAlreadyCancelled = 19,
-    /// No refund has been initiated for the challenge.
-    RefundNotConfigured = 20,
-    /// The participant already claimed their refund.
-    RefundAlreadyClaimed = 21,
-    /// No milestone has been pinned by the participant for the challenge.
-    MilestoneNotFound = 22,
-    /// The participant's milestone was already completed.
-    MilestoneAlreadyCompleted = 23,
+    /// The challenge cannot be archived (not in Closed state or not authorized).
+    CannotArchive = 12,
+    /// The challenge is already archived.
+    AlreadyArchived = 13,
+    /// The challenge cannot be restored (not in Archived state or not authorized).
+    CannotRestore = 14,
 }
 
 /// How a participant's success is measured. The unit of
@@ -86,9 +67,8 @@ pub enum ChallengeStatus {
     Settling,
     /// Every participant has been settled; no funds remain.
     Closed,
-    /// Cancelled by the creator before the deadline; participants claim
-    /// their stake and savings back through the refund path.
-    Cancelled,
+    /// Challenge has been archived by the creator; can be restored.
+    Archived,
 }
 
 /// Parameters for [`crate::ChallengeContract::create_challenge`].
@@ -285,12 +265,6 @@ pub enum DataKey {
     Participants(u64),
     /// [`Participant`] by challenge id and address (persistent).
     Participant(u64, Address),
-    /// [`RewardSplit`] by challenge id (persistent).
-    RewardSplit(u64),
-    /// [`JoinDeadline`] by challenge id (persistent).
-    JoinDeadline(u64),
-    /// [`ChallengeRefund`] by challenge id (persistent).
-    Refund(u64),
-    /// [`Milestone`] by challenge id and participant address (persistent).
-    Milestone(u64, Address),
+    /// Archived [`Challenge`] by id (persistent).
+    ArchivedChallenge(u64),
 }
