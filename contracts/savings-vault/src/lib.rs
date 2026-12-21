@@ -23,6 +23,7 @@ mod challenge;
 mod collateral;
 mod conditional;
 mod delegation;
+mod dust;
 mod error;
 mod events;
 mod fees;
