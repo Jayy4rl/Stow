@@ -1,6 +1,6 @@
 //! Types, error codes and storage keys for the challenge contract.
 
-use soroban_sdk::{contracterror, contracttype, Address, Vec};
+use soroban_sdk::{contracterror, contracttype, Address, String, Vec};
 
 /// Contract error codes.
 ///
@@ -176,6 +176,35 @@ pub struct Invite {
     pub status: InviteStatus,
     pub sent_at: u64,
     pub accepted_at: Option<u64>,
+}
+
+/// Persistent state for a participant badge.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct BadgeState {
+    pub challenge_id: u64,
+    pub participant: Address,
+    pub name: String,
+    pub awarded_by: Address,
+    pub awarded_at: u64,
+    pub revoked: bool,
+    /// Zero while active; set to the revocation timestamp otherwise.
+    pub revoked_at: u64,
+}
+
+/// Persistent pause bookkeeping for a challenge.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PauseState {
+    pub challenge_id: u64,
+    pub paused: bool,
+    /// Ledger timestamp at which the current pause began; zero while active.
+    pub paused_at: u64,
+    /// Total seconds spent paused, used to preserve active challenge time.
+    pub total_paused: u64,
+    pub pause_count: u32,
+    /// Ledger timestamp of the most recent resume; zero before the first.
+    pub last_resumed_at: u64,
 }
 
 /// Storage keys.
