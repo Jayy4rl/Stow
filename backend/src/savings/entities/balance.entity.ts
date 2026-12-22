@@ -23,6 +23,10 @@ export class Balance {
   @Column({ type: 'varchar', default: '0' })
   amount: string;
 
+  /** When the account last withdrew, used to enforce the withdrawal cooldown. */
+  @Column({ type: 'timestamptz', nullable: true })
+  last_withdrawal_at: Date | null;
+
   @CreateDateColumn()
   created_at: Date;
 
