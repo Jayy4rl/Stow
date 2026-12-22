@@ -149,9 +149,18 @@ body {
   animation: float 6s ease-in-out infinite;
 }
 
+@keyframes confetti-fall {
+  0% { transform: translateY(-10px) rotate(0deg); opacity: 1; }
+  100% { transform: translateY(140px) rotate(360deg); opacity: 0; }
+}
+
+.animate-confetti {
+  animation: confetti-fall 1.6s ease-out forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  .animate-rise, .animate-float { animation: none; }
+  .animate-rise, .animate-float, .animate-confetti { animation: none; }
 }
 
 ::selection {

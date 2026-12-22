@@ -17,6 +17,7 @@ import SummaryCards from "@/components/savings/SummaryCards";
 import PortfolioAllocationChart from "@/components/savings/PortfolioAllocationChart";
 import DepositModal from "@/components/savings/DepositModal";
 import WithdrawModal from "@/components/savings/WithdrawModal";
+import SavingsMilestones from "@/components/savings/SavingsMilestones";
 import ErrorRetry from "@/components/ui/ErrorRetry";
 import AriaLive from "@/components/a11y/AriaLive";
 
@@ -74,6 +75,7 @@ export default function DashboardPage() {
         ) : (
           <>
             <SummaryCards summary={summary} isLoading={isLoading} />
+            <SavingsMilestones totalStroops={summary ? summary.total : null} />
             <PortfolioAllocationChart summary={summary} isLoading={isLoading} />
 
             {address && accountsStatus !== "error" && (
