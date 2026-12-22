@@ -4,6 +4,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { SavingsController } from './savings.controller';
 import { SavingsService } from './savings.service';
+import { WithdrawalCooldownService } from './withdrawal-cooldown.service';
 import { GoalsService } from '../goals/goals.service';
 import { LockedPlansService } from './locked-plans.service';
 import { BalanceService } from './balance.service';
@@ -26,6 +27,7 @@ describe('SavingsController', () => {
       controllers: [SavingsController],
       providers: [
         SavingsService,
+        { provide: WithdrawalCooldownService, useValue: { assertWithdrawalAllowed: jest.fn(), recordWithdrawal: jest.fn() } },
         { provide: GoalsService, useValue: goalsService },
         { provide: LockedPlansService, useValue: lockedPlansService },
         { provide: BalanceService, useValue: balanceService },
@@ -362,6 +364,7 @@ describe('SavingsController', () => {
         controllers: [SavingsController],
         providers: [
           SavingsService,
+          { provide: WithdrawalCooldownService, useValue: { assertWithdrawalAllowed: jest.fn(), recordWithdrawal: jest.fn() } },
           { provide: GoalsService, useValue: goalsService },
           { provide: LockedPlansService, useValue: lockedPlansService },
           { provide: BalanceService, useValue: balanceService },
@@ -398,6 +401,7 @@ describe('SavingsController', () => {
       expect(savingsService.requestYieldWithdrawal).toHaveBeenCalledWith(
         'GUSER123',
         '5000000',
+        false,
       );
       expect(result).toEqual({
         success: true,

@@ -336,7 +336,11 @@ export class SavingsController {
     @CurrentUser() user: User,
     @Body() dto: YieldWithdrawRequestDto,
   ) {
-    return this.savingsService.requestYieldWithdrawal(user.stellar_address, dto.shares);
+    return this.savingsService.requestYieldWithdrawal(
+      user.stellar_address,
+      dto.shares,
+      dto.emergency ?? false,
+    );
   }
 
   /**
@@ -359,6 +363,10 @@ export class SavingsController {
     @CurrentUser() user: User,
     @Body() dto: YieldWithdrawRequestDto,
   ) {
-    return this.savingsService.requestYieldWithdrawal(user.stellar_address, dto.shares);
+    return this.savingsService.requestYieldWithdrawal(
+      user.stellar_address,
+      dto.shares,
+      dto.emergency ?? false,
+    );
   }
 }

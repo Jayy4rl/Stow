@@ -18,21 +18,31 @@ import { SavingsService } from './savings.service';
 import { WebhooksModule } from '../webhooks/webhooks.module';
 import { YieldPosition } from './entities/yield-position.entity';
 import { ReferralModule } from '../referral/referral.module';
+import { SystemState } from '../soroban/entities/system-state.entity';
+import { WithdrawalCooldownService } from './withdrawal-cooldown.service';
+import { WithdrawalCooldownAdminController } from './withdrawal-cooldown.admin.controller';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([AnchorDeposit, Balance, Group, GroupMember, YieldPosition]),
+    TypeOrmModule.forFeature([AnchorDeposit, Balance, Group, GroupMember, YieldPosition, SystemState]),
     CacheModule.register({ ttl: 10_000 }),
     GoalsModule,
     ReferralModule,
   ],
-  controllers: [AnchorController, AnchorCallbackController, BalanceController, SavingsController],
+  controllers: [
+    AnchorController,
+    AnchorCallbackController,
+    BalanceController,
+    SavingsController,
+    WithdrawalCooldownAdminController,
+  ],
   providers: [
     AnchorService,
     BalanceService,
     GroupsService,
     LockedPlansService,
     SavingsService,
+    WithdrawalCooldownService,
   ],
   exports: [AnchorService, BalanceService, GroupsService, LockedPlansService],
 })

@@ -12,6 +12,7 @@ import {
 import { YieldPosition } from './entities/yield-position.entity';
 import { YieldPositionResponseDto } from './dto/yield-position-response.dto';
 import { YieldRateResponseDto } from './dto/yield-rate-response.dto';
+import { WithdrawalCooldownService } from './withdrawal-cooldown.service';
 
 /** Cache TTL for yield rate data (in milliseconds). Short TTL to ensure freshness. */
 const YIELD_RATE_CACHE_TTL_MS = 30_000; // 30 seconds
@@ -27,6 +28,7 @@ export class SavingsService {
     private readonly balanceService: BalanceService,
     private readonly goalsService: GoalsService,
     @Inject(CACHE_MANAGER) private readonly cache: Cache,
+    private readonly withdrawalCooldownService: WithdrawalCooldownService,
   ) {}
 
   ping(): { status: string } {
@@ -212,7 +214,10 @@ export class SavingsService {
   async requestYieldWithdrawal(
     ownerAddress: string,
     shares: string,
+    emergency = false,
   ): Promise<{ success: boolean; address: string; shares: string }> {
+    await this.withdrawalCooldownService.assertWithdrawalAllowed(ownerAddress, emergency);
+    await this.withdrawalCooldownService.recordWithdrawal(ownerAddress);
     return { success: true, address: ownerAddress, shares };
   }
 }

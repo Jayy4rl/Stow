@@ -5,6 +5,7 @@ import { BalanceService } from './balance.service';
 import { Group } from './entities/group.entity';
 import { YieldPosition } from './entities/yield-position.entity';
 import { SavingsService } from './savings.service';
+import { WithdrawalCooldownService } from './withdrawal-cooldown.service';
 
 describe('SavingsService', () => {
   let service: SavingsService;
@@ -60,6 +61,7 @@ describe('SavingsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         SavingsService,
+        { provide: WithdrawalCooldownService, useValue: { assertWithdrawalAllowed: jest.fn(), recordWithdrawal: jest.fn() } },
         {
           provide: getRepositoryToken(Group),
           useValue: groupRepository,

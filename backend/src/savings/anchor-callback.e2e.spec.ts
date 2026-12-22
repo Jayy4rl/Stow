@@ -8,6 +8,7 @@ import { BalanceService } from './balance.service';
 import { GroupsService } from './groups.service';
 import { LockedPlansService } from './locked-plans.service';
 import { SavingsService } from './savings.service';
+import { WithdrawalCooldownService } from './withdrawal-cooldown.service';
 import { AnchorDeposit } from './entities/anchor-deposit.entity';
 import { Balance } from './entities/balance.entity';
 import { Group } from './entities/group.entity';
@@ -59,6 +60,7 @@ describe('Yield lifecycle (e2e)', () => {
         GroupsService,
         LockedPlansService,
         SavingsService,
+        { provide: WithdrawalCooldownService, useValue: { assertWithdrawalAllowed: jest.fn(), recordWithdrawal: jest.fn() } },
       ],
     }).compile();
 

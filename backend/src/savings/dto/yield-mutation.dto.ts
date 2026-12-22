@@ -1,5 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, IsString } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsBoolean, IsNotEmpty, IsOptional, IsString } from 'class-validator';
 
 export class YieldDepositDto {
   @ApiProperty({
@@ -19,4 +19,11 @@ export class YieldWithdrawRequestDto {
   @IsString()
   @IsNotEmpty()
   shares: string;
+
+  @ApiPropertyOptional({
+    description: 'Emergency withdrawal; skips the cooldown when emergency mode is enabled by an admin',
+  })
+  @IsOptional()
+  @IsBoolean()
+  emergency?: boolean;
 }
